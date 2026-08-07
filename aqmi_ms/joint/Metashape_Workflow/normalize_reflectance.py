@@ -1,0 +1,71 @@
+"""Multispectral reflectance normalization helpers."""
+
+import os
+import shutil
+
+
+def extract_multispectral_bands(input_path, output_path, bands=None):
+    """Extract reflectance bands and remove RGB/alpha companions when present."""
+    try:
+        from aqmi_ms.utils.gdal import (
+            extract_raster_bands,
+            get_raster_band_count,
+            resolve_multispectral_band_indices,
+        )
+
+        total_bands = get_raster_band_count(input_path)
+        print("=" * 50)
+        print("Extracting multispectral bands")
+        print(f"Input band count: {total_bands}")
+
+        if bands is None:
+            bands = resolve_multispectral_band_indices(input_path)
+        print(f"Bands to keep: {bands}")
+
+        if bands == list(range(1, total_bands + 1)):
+            print("Input already appears to contain only multispectral bands; copying without extraction")
+            parent_dir = os.path.dirname(output_path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            if os.path.abspath(input_path) != os.path.abspath(output_path):
+                shutil.copy2(input_path, output_path)
+            return True
+
+        extract_raster_bands(input_path, output_path, bands=bands)
+        print(f"Multispectral band extraction completed: {output_path}")
+        return True
+
+    except Exception as e:
+        print(f"Multispectral band extraction failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def normalize_reflectance_with_gdal(input_path, output_path, divisor=32768):
+    """Normalize Metashape uint16 reflectance encoding to Float32 reflectance values."""
+    try:
+        from aqmi_ms.utils.gdal import normalize_multispectral_raster
+
+        print("=" * 50)
+        print("Starting multispectral reflectance normalization")
+        print(f"Normalization divisor: {divisor}")
+        print(f"Input: {input_path}")
+        print(f"Output: {output_path}")
+
+        result = normalize_multispectral_raster(input_path, output_path, divisor=divisor)
+        if result.get("action") == "copy_float32_already_normalized":
+            print("Input already looks like normalized reflectance; copied as Float32 without scaling")
+        else:
+            print("Reflectance normalization completed")
+        print("Output data type: Float32")
+        return True
+
+    except Exception as e:
+        print(f"Reflectance normalization failed: {e}")
+        return False
+
+
+def get_normalized_orthomosaic_path(export_path):
+    base, ext = os.path.splitext(export_path)
+    return f"{base}_normalized{ext or '.tif'}"

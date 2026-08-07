@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environment
+.venv/
+
+# Output images
+output/
+*.tif
+*.tiff
+*.jpg
+*.jpeg
+*.png
+
+# Metashape project files (large binary)
+*.files/
+*.psx
+*.psx~
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temp & logs
+tmp/
+logs/*.log
+
+# Backup files
+*.codex_bak

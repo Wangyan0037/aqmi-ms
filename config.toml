@@ -1,0 +1,14 @@
+# metashape 软件地址
+metashape_software_path = "F:/MetashapePro223-21752/metashape.exe"
+
+# 多光谱反射率归一化除数（默认32768，对应16位传感器的中间值）
+reflectance_normalization_divisor = 32768
+
+[standalone]
+enabled = false
+
+[callback]
+url = ""
+
+[delivery]
+enabled = false
