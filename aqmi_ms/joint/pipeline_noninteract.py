@@ -85,8 +85,6 @@ from Metashape_Workflow.build_orthomosaic import build_orthomosaic
 from Metashape_Workflow.export_orthomosaic import export_orthomosaic
 from Metashape_Workflow.normalize_reflectance import normalize_reflectance_with_gdal, extract_multispectral_bands
 from Metashape_Workflow.metashape_georeference import (
-    get_chunk_cgcs2000_3deg_info,
-    get_metashape_orthomosaic_path,
     reproject_orthomosaic_with_gdal,
 )
 
@@ -452,16 +450,7 @@ def pipeline_noninteract(
 
         chunk = valid_chunk
 
-        # 获取投影信息
-        projection_info = get_chunk_cgcs2000_3deg_info(chunk)
-        if projection_info is None:
-            print("未能根据相机坐标自动选择CGCS2000 3度带投影，后续将保留Metashape默认坐标系")
-        else:
-            print(
-                "目标输出坐标系: "
-                f"CGCS2000 / 3-degree Gauss-Kruger CM {projection_info['central_meridian']}E "
-                f"(EPSG:{projection_info['epsg']}, 中心经度: {projection_info['center_longitude']:.6f})"
-            )
+        print("坐标系统: WGS84 (与原始无人机GPS一致，全程不转换)")
 
         # ========== 8. 建立DEM ==========
         print(f"\n{'=' * 40}")
@@ -495,54 +484,23 @@ def pipeline_noninteract(
         print(f"[10/11] 导出多光谱正射影像...")
         print(f"{'=' * 40}")
 
-        metashape_export_path = get_metashape_orthomosaic_path(export_path)
-
         # This service handles four multispectral reflectance bands: Band 1-4.
         if ms_band_indices is None:
             from aqmi_ms.utils.gdal import MULTISPECTRAL_BAND_INDICES
             ms_band_indices = MULTISPECTRAL_BAND_INDICES
         ms_band_count = len(ms_band_indices)
 
-        raw_tmp_path = export_path + ".raw_tmp.tif"
+        # Export in native WGS84 CRS (same as original drone photos).
+        # No CGCS2000 reprojection — output coordinates match the drone's native system.
+        export_source_path = export_path + ".raw_tmp.tif"
 
-        target_projection = None
-        if projection_info:
-            target_epsg = projection_info["epsg"]
-            try:
-                target_projection = Metashape.OrthoProjection()
-                target_projection.crs = Metashape.CoordinateSystem(f"EPSG::{target_epsg}")
-                print(f"Metashape direct target CRS export: EPSG:{target_epsg}")
-            except Exception as e:
-                print(f"Warning: failed to create Metashape target CRS EPSG:{target_epsg}: {e}")
-                target_projection = None
-
-        # Export directly to the target CRS when possible. If Metashape cannot perform
-        # the datum transformation, export in its native CRS and reproject with GDAL.
-        export_source_path = raw_tmp_path
-        direct_export_in_target_crs = False
+        print("导出坐标: WGS84 (与原始无人机保持一致)")
         export_ok = export_orthomosaic(
             chunk, export_source_path,
-            projection=target_projection,
+            projection=None,
             write_alpha=False,
             raster_transform=Metashape.RasterTransformNone
         )
-        if export_ok and target_projection is not None:
-            direct_export_in_target_crs = True
-
-        if not export_ok and target_projection is not None:
-            print("Metashape target CRS export failed; retrying native CRS export for GDAL reprojection")
-            if os.path.exists(raw_tmp_path):
-                try:
-                    os.remove(raw_tmp_path)
-                except OSError:
-                    pass
-            export_source_path = metashape_export_path
-            export_ok = export_orthomosaic(
-                chunk, export_source_path,
-                projection=None,
-                write_alpha=False,
-                raster_transform=Metashape.RasterTransformNone
-            )
 
         if not export_ok:
             print("Multispectral orthomosaic export failed")
@@ -562,28 +520,8 @@ def pipeline_noninteract(
         else:
             print("警告: 多光谱波段提取失败，将继续使用原始导出（可能包含可见光波段）")
 
-        # 10c. Coordinate handling
-        if projection_info and direct_export_in_target_crs:
-            print("\n--- Coordinate handling: already exported by Metashape in target CRS; skipping GDAL warp ---")
-        elif projection_info:
-            print("\n--- Coordinate handling: fallback GDAL warp ---")
-            target_epsg = projection_info["epsg"]
-            try:
-                native_result = reproject_orthomosaic_with_gdal(
-                    export_source_path,
-                    raw_tmp_path,
-                    target_epsg,
-                    source_epsg=4326,
-                )
-                action = native_result.get("action")
-                if action == "copied":
-                    print(f"Source and target CRS matched; reused raster: EPSG:{target_epsg}")
-                print(f"Coordinate conversion completed: {raw_tmp_path}")
-            except Exception as e:
-                print(f"Coordinate conversion failed: {e}")
-                return False
-        else:
-            print("\n--- Coordinate handling: no target CRS detected; keeping Metashape export georeference ---")
+        # Coordinate handling: keep WGS84 (native drone CRS), no reprojection.
+        print("\n--- 坐标: 保持WGS84 (与原始无人机一致)，不进行CGCS2000转换 ---")
 
         # 10d. 归一化反射率 → 最终输出文件
         print(f"\n--- 归一化反射率 (DN值 → 0-1反射率) ---")
@@ -591,36 +529,31 @@ def pipeline_noninteract(
             # 跳过归一化：中间文件即为最终输出
             print("已跳过归一化反射率步骤 (skip_normalize_reflectance=True)")
             try:
-                os.replace(raw_tmp_path, export_path)
+                os.replace(export_source_path, export_path)
                 print(f"最终输出 (原始DN值): {export_path}")
             except OSError:
                 import shutil
-                shutil.copy2(raw_tmp_path, export_path)
+                shutil.copy2(export_source_path, export_path)
                 print(f"最终输出 (原始DN值): {export_path}")
         else:
             if normalize_reflectance_with_gdal(
-                raw_tmp_path, export_path,
+                export_source_path, export_path,
                 divisor=reflectance_normalization_divisor
             ):
                 print(f"反射率影像输出: {export_path}")
             else:
                 print("警告: 归一化反射率失败，保留原始DN值作为输出")
                 try:
-                    os.replace(raw_tmp_path, export_path)
+                    os.replace(export_source_path, export_path)
                 except OSError:
                     import shutil
-                    shutil.copy2(raw_tmp_path, export_path)
+                    shutil.copy2(export_source_path, export_path)
 
         # 10e. 清理中间临时文件
         cleanup_tmp_paths = [
-            raw_tmp_path,
-            metashape_export_path,
             export_source_path,
-            raw_tmp_path + ".ms_only.tif",
-            metashape_export_path + ".ms_only.tif",
             export_source_path + ".ms_only.tif",
-            os.path.splitext(raw_tmp_path)[0] + ".jpeg",
-            os.path.splitext(metashape_export_path)[0] + ".jpeg",
+            os.path.splitext(export_source_path)[0] + ".jpeg",
         ]
         seen_tmp_paths = set()
         for tmp in cleanup_tmp_paths:
@@ -680,7 +613,6 @@ def pipeline_noninteract(
         cleanup_targets = [
             os.path.basename(project_path),
             os.path.basename(project_path).replace('.psx', '.files'),
-            os.path.basename(metashape_export_path),
         ]
 
         for name in cleanup_targets:
