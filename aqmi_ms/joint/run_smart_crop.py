@@ -155,9 +155,41 @@ def _subsample(pts, max_n):
     return [pts[i] for i in range(0, len(pts), max(1, step))][:max_n]
 
 
-def _write_points_file(filepath, pts):
-    """Write (x, y, z) tuples as space-separated text."""
+def _get_chunk_crs_info(chunk):
+    """Return (epsg_code, is_geographic) from chunk CRS."""
+    crs = getattr(chunk, "crs", None)
+    if crs is None:
+        crs = getattr(chunk, "camera_crs", None)
+
+    epsg = None
+    is_geo = False
+    if crs is not None:
+        try:
+            auth = str(getattr(crs, "authority", ""))
+            if "EPSG" in auth.upper():
+                parts = auth.replace("::", ":").split(":")
+                for i, p in enumerate(parts):
+                    if p.upper() == "EPSG" and i + 1 < len(parts):
+                        epsg = int(parts[i + 1])
+                        break
+        except Exception:
+            pass
+        try:
+            is_geo = bool(getattr(crs, "geographic", False))
+        except Exception:
+            pass
+
+    if epsg is None:
+        # fallback: try to detect from coordinate magnitudes
+        pass
+
+    return epsg, is_geo
+
+
+def _write_points_file(filepath, pts, epsg=None, is_geographic=False):
+    """Write (x, y, z) tuples as space-separated text with CRS header."""
     with open(filepath, "w", encoding="ascii") as f:
+        f.write(f"# epsg={epsg or '?'} geographic={is_geographic}\n")
         for x, y, z in pts:
             f.write(f"{x:.6f} {y:.6f} {z:.4f}\n")
 
@@ -218,6 +250,10 @@ def run_smart_crop(
             print("ERROR: No chunk with point cloud or tie points found")
             return False
 
+        # --- Read chunk CRS ---
+        epsg, is_geo = _get_chunk_crs_info(valid_chunk)
+        print(f"\nChunk CRS: EPSG={epsg}, geographic={is_geo}")
+
         # --- Extract points ---
         print("\nExtracting point cloud ...")
         pts = None
@@ -241,7 +277,7 @@ def run_smart_crop(
             suffix=".txt", prefix="smart_crop_pts_",
         )
         os.close(tmp_fd)
-        _write_points_file(tmp_points, pts)
+        _write_points_file(tmp_points, pts, epsg=epsg, is_geographic=is_geo)
         file_mb = os.path.getsize(tmp_points) / 1e6
         print(f"  Saved to: {tmp_points} ({file_mb:.1f} MB)")
 
@@ -262,6 +298,8 @@ def run_smart_crop(
         ]
         if output_tiff:
             cmd.extend(["--output", output_tiff])
+        if is_geo:
+            cmd.append("--is-geo")
         if gsd is not None:
             cmd.extend(["--gsd", str(gsd)])
         if dry_run:

@@ -66,22 +66,76 @@ def _metres_to_deg(dx, dy, ref_lat):
 # I/O: read points from text file
 # ======================================================================
 
-def load_points(path: str, max_points: int = 500_000) -> np.ndarray:
-    """Load (x, y[, z]) points from a space-separated text file.
+def load_points(path: str, max_points: int = 500_000) -> Tuple[np.ndarray, bool, int]:
+    """Load (x, y[, z]) points from a text file.  Parses CRS header.
 
-    Returns (N, 2) ndarray in **metric** coordinates (the caller is
-    responsible for any lat/lon → metre conversion).
+    File format:
+        # epsg=4326 geographic=True
+        x1 y1 z1
+        x2 y2 z2
+        ...
+
+    Returns (points_xy, is_geographic, epsg_code).
     """
     if not os.path.exists(path):
         raise FileNotFoundError(path)
 
-    # Read efficiently
-    data = np.loadtxt(path, dtype=np.float64, ndmin=2, max_rows=max_points)
-    if data.shape[1] < 2:
-        raise ValueError(f"Points file must have at least 2 columns; got {data.shape[1]}")
-    pts = data[:, :2]  # X, Y only
-    print(f"  Loaded {pts.shape[0]:,} points from {path}")
-    return pts
+    raw = np.loadtxt(path, dtype=np.float64, ndmin=2, max_rows=max_points,
+                     comments="#")
+    if raw.shape[1] < 2:
+        raise ValueError(f"Points file must have at least 2 columns; got {raw.shape[1]}")
+    pts = raw[:, :2]
+
+    # Parse header for CRS info
+    is_geo = False
+    epsg = None
+    with open(path, "r", encoding="ascii") as f:
+        first = f.readline()
+        if first.startswith("#"):
+            import re
+            m_geo = re.search(r"geographic=(\w+)", first)
+            if m_geo:
+                is_geo = m_geo.group(1).lower() == "true"
+            m_epsg = re.search(r"epsg=(\d+)", first)
+            if m_epsg:
+                epsg = int(m_epsg.group(1))
+
+    print(f"  Loaded {pts.shape[0]:,} points  "
+          f"(EPSG={epsg}, geographic={is_geo})")
+    return pts, is_geo, epsg
+
+
+def filter_outliers(points_xy: np.ndarray, percentile: float = 0.5) -> np.ndarray:
+    """Remove extreme spatial outliers using percentile-based clipping.
+
+    Points outside [percentile, 100-percentile] in either X or Y are
+    discarded.  Default 0.5% trims ~1% of points (top + bottom tails).
+    """
+    n_before = len(points_xy)
+    x, y = points_xy[:, 0], points_xy[:, 1]
+
+    x_lo, x_hi = np.percentile(x, [percentile, 100.0 - percentile])
+    y_lo, y_hi = np.percentile(y, [percentile, 100.0 - percentile])
+
+    # Also filter by robust range: exclude points > 5× IQR from median
+    x_iqr = np.percentile(x, 75) - np.percentile(x, 25)
+    y_iqr = np.percentile(y, 75) - np.percentile(y, 25)
+    x_med, y_med = np.median(x), np.median(y)
+    x_rng_lo = x_med - 8.0 * x_iqr
+    x_rng_hi = x_med + 8.0 * x_iqr
+    y_rng_lo = y_med - 8.0 * y_iqr
+    y_rng_hi = y_med + 8.0 * y_iqr
+
+    mask = (
+        (x >= max(x_lo, x_rng_lo)) & (x <= min(x_hi, x_rng_hi)) &
+        (y >= max(y_lo, y_rng_lo)) & (y <= min(y_hi, y_rng_hi))
+    )
+    filtered = points_xy[mask]
+    n_removed = n_before - len(filtered)
+    if n_removed > 0:
+        print(f"  Filtered {n_removed} outliers "
+              f"(X:[{x_lo:.1f},{x_hi:.1f}] Y:[{y_lo:.1f},{y_hi:.1f}])")
+    return filtered
 
 
 # ======================================================================
@@ -372,14 +426,19 @@ def run_worker(
 
     # ---- 1. Load points ----
     print("\n[1/6] Loading point cloud ...")
-    pts = load_points(points_path)
+    pts, is_geo, epsg = load_points(points_path)
     if pts is None or len(pts) < 3:
         print("  ERROR: insufficient points")
         return None
 
+    # ---- 1b. Filter outliers ----
+    pts = filter_outliers(pts)
+    if len(pts) < 3:
+        print("  ERROR: too few points after outlier filtering")
+        return None
+
     # Determine if geographic and convert to metric
     ref_lat = float(np.mean(pts[:, 1]))
-    is_geo = abs(ref_lat) > 0.01 and abs(pts[:, 0]).max() < 360
     if is_geo:
         center_lon = float(np.mean(pts[:, 0]))
         center_lat = float(np.mean(pts[:, 1]))
@@ -485,6 +544,8 @@ if __name__ == "__main__":
     ap.add_argument("--min-coverage", type=float, default=0.85)
     ap.add_argument("--min-margin-px", type=int, default=2)
     ap.add_argument("--max-margin-m", type=float, default=20.0)
+    ap.add_argument("--is-geo", action="store_true",
+                    help="Points are in geographic CRS (overrides file header)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
