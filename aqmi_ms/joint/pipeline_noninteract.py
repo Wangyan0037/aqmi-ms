@@ -269,6 +269,41 @@ def pipeline_noninteract(
         config = Config.get_config()
         reflectance_normalization_divisor = getattr(config, 'reflectance_normalization_divisor', 32768)
 
+    # ========== 参数设置总览 ==========
+    print(f"\n{'─' * 50}")
+    print("【参数设置总览】")
+    print(f"{'─' * 50}")
+    print(f"  反射率校准: {'启用 (默认)' if not skip_calibrate_reflectance else '跳过'}")
+    print(f"    校准方式: 太阳/光照传感器 (use_sun_sensor=True)")
+    print(f"    不使用反射面板 (use_reflectance_panels=False)")
+    print(f"  照片匹配: downscale=1 (高质量, 对应GUI: High)")
+    print(f"    引导匹配: 启用 (guided_matching=True, Metashape默认)")
+    print(f"    通用预选: 启用 (generic_preselection=True, Metashape默认)")
+    print(f"    参考预选: 启用 (reference_preselection=True, Metashape默认)")
+    print(f"    关键点/连接点限制: 自动计算 (基于照片数量和精度)")
+    print(f"  相机对齐: min_image=3, adaptive_fitting=True (Metashape默认)")
+    print(f"  渐进筛选: ReconstructionUncertainty=10%, ProjectionAccuracy=10%, ReprojectionError=0.5px")
+    print(f"  GPS精度检查: XY≤10m, Z≤20m")
+    print(f"  相机优化: f/cx/cy/k1/k2/k3/p1/p2 启用, k4 关闭 (Metashape默认)")
+    print(f"    自适应拟合: 启用 (adaptive_fitting=True, Metashape默认)")
+    print(f"    连接点协方差: 启用 (tiepoint_covariance=True)")
+    print(f"  深度图: downscale=2 (高质量, 对应GUI: High)")
+    print(f"    滤波模式: MildFiltering (Metashape默认)")
+    print(f"  密集点云: source_data=DepthMapsData, points_spacing=0.05m")
+    print(f"    点颜色: 启用 (Metashape默认)")
+    print(f"  DEM: source_data=PointCloudData, interpolation=Extrapolated (Metashape默认)")
+    print(f"    分辨率: 自动 (Metashape默认)")
+    print(f"  正射影像: surface_data=ElevationData (基于DEM)")
+    print(f"    填充空洞: 启用 (fill_holes=True, Metashape默认)")
+    print(f"    优化拼接线: 启用 (refine_seamlines=True, Metashape默认)")
+    print(f"  导出: 坐标系=WGS84 (EPSG:4326, 与原始无人机GPS一致)")
+    print(f"    Alpha通道: 关闭 (write_alpha=False)")
+    print(f"    RasterTransform: None (导出原始DN值)")
+    print(f"    压缩: LZW (Tiled, BigTIFF自动判断)")
+    print(f"  多光谱波段保留: {ms_band_indices if ms_band_indices else '[1,2,3,4] (Green/Red/RedEdge/NIR)'}")
+    print(f"  反射率归一化: {'跳过' if skip_normalize_reflectance else f'启用 (DN/{reflectance_normalization_divisor} → Float32 0-1)'}")
+    print(f"{'─' * 50}")
+
     try:
         # ========== 参数验证 ==========
         if photos_folder is None:
@@ -366,6 +401,10 @@ def pipeline_noninteract(
 
         # --- Gradual Selection: filter bad tie points before optimization ---
         print(f"\n--- 渐进筛选 (Gradual Selection): 过滤不可靠的连接点 ---")
+        print(f"  筛选参数设置:")
+        print(f"    重建不确定度 (ReconstructionUncertainty): 剔除最差 {10}% (Metashape默认: 10%)")
+        print(f"    投影精度 (ProjectionAccuracy): 剔除最差 {10}% (Metashape默认: 10%)")
+        print(f"    重投影误差 (ReprojectionError): > {0.5}px (Metashape默认: 0.5px)")
         apply_gradual_selection(chunk,
             max_reprojection_error=0.5,
             reconstruction_uncertainty_pct=10,
@@ -373,6 +412,7 @@ def pipeline_noninteract(
 
         # --- GPS accuracy check ---
         print(f"\n--- GPS精度检查 ---")
+        print(f"  阈值设置: XY精度≤{10.0}m, Z精度≤{20.0}m (超出阈值的相机将被禁用)")
         filter_cameras_by_gps_accuracy(chunk, max_xy_accuracy=10.0, max_z_accuracy=20.0)
 
         # ========== 6. 相机优化 ==========
@@ -385,6 +425,7 @@ def pipeline_noninteract(
 
         # --- Second gradual selection pass: clean up after optimization ---
         print(f"\n--- 优化后二次筛选 ---")
+        print(f"  筛选参数: 重投影误差 > 0.40px (比初次筛选更严格)")
         try:
             f = Metashape.TiePoints.Filter()
             f.init(chunk, Metashape.TiePoints.Filter.ReprojectionError)
@@ -521,7 +562,6 @@ def pipeline_noninteract(
             print("警告: 多光谱波段提取失败，将继续使用原始导出（可能包含可见光波段）")
 
         # Coordinate handling: keep WGS84 (native drone CRS), no reprojection.
-        print("\n--- 坐标: 保持WGS84 (与原始无人机一致)，不进行CGCS2000转换 ---")
 
         # 10d. 归一化反射率 → 最终输出文件
         print(f"\n--- 归一化反射率 (DN值 → 0-1反射率) ---")

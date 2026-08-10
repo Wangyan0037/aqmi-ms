@@ -174,17 +174,20 @@ def build_dem(chunk, source_data=Metashape.PointCloudData, resolution=None,
                 print(f"  地面点检测/设置失败（非致命），使用全部点云: {e}")
 
         print(f"开始建立DEM...")
-        if resolution is None:
-            print(f"参数设置: source_data={source_data}, resolution=自动")
-        else:
-            print(f"参数设置: source_data={source_data}, resolution={resolution}m")
-
         if interpolation is None:
             interpolation = getattr(Metashape, "Extrapolated", None)
-        if interpolation is not None:
-            print(f"DEM interpolation: {interpolation}")
+
+        print(f"\n--- DEM参数设置 ---")
+        print(f"  数据源: PointCloudData (基于密集点云, Metashape默认)")
+        print(f"    可选: PointCloudData / DenseCloudData / DepthMapsData")
+        print(f"  分辨率: {'自动 (Metashape默认)' if resolution is None else f'{resolution}m'}")
+        print(f"  插值方式: {'Extrapolated (Metashape默认)' if interpolation == Metashape.Extrapolated else str(interpolation)}")
+        print(f"    可选: Extrapolated / Interpolated / Disabled")
         if projection is not None:
-            print(f"投影: {getattr(projection, 'crs', projection)}")
+            print(f"  投影: {getattr(projection, 'crs', projection)}")
+        else:
+            print(f"  投影: 默认 (WGS84 EPSG:4326)")
+        print(f"  仅地面点: {use_ground_points_only} (需要先执行地面点分类)")
 
         start_time = time.time()
 

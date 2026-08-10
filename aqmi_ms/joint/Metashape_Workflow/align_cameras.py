@@ -69,7 +69,15 @@ def align_cameras(chunk, cameras=[], point_clouds=[], min_image=3, adaptive_fitt
             return False
 
         print("开始对齐多光谱相机...")
-        print(f"参数设置: min_image={min_image}, adaptive_fitting={adaptive_fitting}, reset_alignment={reset_alignment}")
+        print(f"\n--- 相机对齐参数设置 ---")
+        print(f"  最少匹配点数 (min_image): {min_image} (Metashape默认: 3)")
+        print(f"  自适应拟合 (adaptive_fitting): {adaptive_fitting} (Metashape默认: 启用)")
+        print(f"  重置对齐 (reset_alignment): {reset_alignment} (Metashape默认: 启用)")
+        print(f"  细分任务 (subdivide_task): {subdivide_task} (Metashape默认: 启用)")
+        if cameras:
+            print(f"  指定相机数: {len(cameras)}")
+        else:
+            print(f"  相机范围: 全部 ({len(chunk.cameras)} 张)")
 
         start_time = time.time()
 

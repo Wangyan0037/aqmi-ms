@@ -101,12 +101,16 @@ def build_orthomosaic(chunk, surface_data=Metashape.ElevationData, resolution=No
             return False
 
         print(f"开始建立多光谱正射影像...")
-        if resolution is None:
-            print(f"参数设置: surface_data=ElevationData, resolution=自动")
-        else:
-            print(f"参数设置: surface_data=ElevationData, resolution={resolution}m")
+        print(f"\n--- 正射影像参数设置 ---")
+        print(f"  表面数据源: ElevationData (基于DEM, Metashape默认)")
+        print(f"    可选: ElevationData / ModelData / PointCloudData")
+        print(f"  分辨率: {'自动 (Metashape默认, 使用DEM原生分辨率)' if resolution is None else f'{resolution}m'}")
         if projection is not None:
-            print(f"????: {getattr(projection, 'crs', projection)}")
+            print(f"  投影: {getattr(projection, 'crs', projection)}")
+        else:
+            print(f"  投影: 默认 (与项目坐标系一致)")
+        print(f"  填充空洞: {fill_holes} (Metashape默认: 启用)")
+        print(f"  优化拼接线: {refine_seamlines} (Metashape默认: 启用)")
 
         start_time = time.time()
 

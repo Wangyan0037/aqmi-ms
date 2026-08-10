@@ -72,7 +72,12 @@ def build_dense_cloud(chunk, source_data=Metashape.DepthMapsData, point_colors=T
             return False
 
         print(f"开始建立密集点云...")
-        print(f"参数设置: source_data=DepthMapsData, point_colors={point_colors}, points_spacing={points_spacing}m")
+        print(f"\n--- 密集点云参数设置 ---")
+        print(f"  数据源: DepthMapsData (基于深度图, Metashape默认)")
+        print(f"    可选: DepthMapsData / DenseCloudData / LaserScanData")
+        print(f"  点颜色: {point_colors} (Metashape默认: 启用)")
+        print(f"  点间距: {points_spacing}m (Metashape默认: 自动)")
+        print(f"    说明: 越小越密，处理时间越长，0.05m为中等精度")
 
         start_time = time.time()
 

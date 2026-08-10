@@ -49,9 +49,12 @@ def normalize_reflectance_with_gdal(input_path, output_path, divisor=32768):
 
         print("=" * 50)
         print("Starting multispectral reflectance normalization")
-        print(f"Normalization divisor: {divisor}")
-        print(f"Input: {input_path}")
-        print(f"Output: {output_path}")
+        print(f"\n--- 反射率归一化参数设置 ---")
+        print(f"  归一化除数: {divisor} (对应16位传感器DN值范围 0-{divisor})")
+        print(f"  输出类型: Float32 (0-1反射率值)")
+        print(f"  输入: {input_path}")
+        print(f"  输出: {output_path}")
+        print(f"  说明: 如输入已为Float32反射率(≤1.0)，则直接转换格式不缩放")
 
         result = normalize_multispectral_raster(input_path, output_path, divisor=divisor)
         if result.get("action") == "copy_float32_already_normalized":

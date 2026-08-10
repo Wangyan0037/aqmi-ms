@@ -195,15 +195,16 @@ def import_photos(chunk, photo_folder_path, layout=None, group=None,
         if filegroups:
             print(f"Detected raw four-band multispectral naming; importing {len(filegroups)} four-band image groups")
 
-        print(f"Parameters: strip_extensions={strip_extensions}, load_reference={load_reference}, layout={layout}")
-        print(
-            "XMP: calibration=%s, orientation=%s, accuracy=%s, antenna=%s" % (
-                load_xmp_calibration,
-                load_xmp_orientation,
-                load_xmp_accuracy,
-                load_xmp_antenna,
-            )
-        )
+        print(f"\n--- 导入参数设置 ---")
+        print(f"  布局: {'MultiplaneLayout (多光谱多平面, Metashape默认)' if layout else '默认'}")
+        print(f"  去除扩展名: {strip_extensions}")
+        print(f"  加载GPS参考: {load_reference} (Metashape默认: 启用)")
+        print(f"  加载XMP校准: {load_xmp_calibration} (Metashape默认: 启用)")
+        print(f"  加载XMP方位: {load_xmp_orientation} (Metashape默认: 启用)")
+        print(f"  加载XMP精度: {load_xmp_accuracy} (Metashape默认: 启用)")
+        print(f"  加载XMP天线: {load_xmp_antenna} (Metashape默认: 启用)")
+        print(f"  加载RPC: {load_rpc_txt} (Metashape默认: 关闭)")
+        print(f"  包含可见光RGB: {include_rgb}")
 
         progress_callback = create_progress_callback("Import photos") if show_progress else None
         _add_photos(

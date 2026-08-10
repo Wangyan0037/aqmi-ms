@@ -263,11 +263,15 @@ def export_orthomosaic(chunk, output_path, resolution=None, projection=None,
         enable_bigtiff, _ = should_enable_bigtiff(chunk, export_resolution)
 
         resolution_label = f"{export_resolution:.4f}m" if export_resolution else "Metashape默认"
-        print(f"参数设置: resolution={resolution_label}, BigTIFF={enable_bigtiff}, compression=LZW")
-        print(f"Alpha通道: {write_alpha}, RasterTransform: {raster_transform}")
         projection = normalize_export_projection(projection)
-        if projection is not None:
-            print(f"????: {getattr(projection, 'crs', projection)}")
+        print(f"\n--- 导出正射影像参数设置 ---")
+        print(f"  分辨率: {resolution_label}")
+        print(f"  坐标系: {'WGS84 (EPSG:4326)' if projection is None else getattr(projection, 'crs', projection)}")
+        print(f"  格式: GeoTIFF (Tiled, LZW压缩)")
+        print(f"  BigTIFF: {'自动启用' if enable_bigtiff else '普通TIFF (如超过4GB自动切换)'}")
+        print(f"  Alpha通道: {write_alpha} (多光谱建议关闭)")
+        print(f"  RasterTransform: {raster_transform} (None=原始DN值, Value=反射率值)")
+        print(f"  预览图: 生成 (分辨率 x5)")
 
         start_time = time.time()
 

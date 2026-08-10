@@ -63,8 +63,12 @@ def build_depth_maps(chunk, downscale=4, filter_mode=Metashape.MildFiltering, sh
             return False
 
         print(f"开始生成多光谱深度图...")
-        print(f"参数设置: downscale={downscale} (中等质量), filter_mode=MildFiltering")
-        print(f"对齐的相机数量: {aligned_cameras}/{len(chunk.cameras)}")
+        print(f"\n--- 深度图参数设置 ---")
+        print(f"  质量 (downscale): {downscale} (1=超高/2=高/4=中等/8=低/16=最低, Metashape默认: 4=中等)")
+        print(f"  滤波模式: MildFiltering (Metashape默认: MildFiltering)")
+        print(f"    可选: NoFiltering / MildFiltering / ModerateFiltering / AggressiveFiltering")
+        print(f"  对齐的相机数量: {aligned_cameras}/{len(chunk.cameras)}")
+        print(f"  数据源: 对齐的相机深度图")
 
         start_time = time.time()
 

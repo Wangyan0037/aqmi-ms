@@ -99,8 +99,11 @@ def calibrate_reflectance(chunk, use_reflectance_panels=False, use_sun_sensor=Tr
 
         print("=" * 50)
         print("Starting multispectral reflectance calibration")
-        print(f"Use reflectance panels: {use_reflectance_panels}")
-        print(f"Use sun/light sensor: {use_sun_sensor}")
+        print(f"\n--- 反射率校准参数设置 ---")
+        print(f"  使用反射面板: {use_reflectance_panels} (Metashape默认: 关闭)")
+        print(f"  使用太阳/光照传感器: {use_sun_sensor} (Metashape默认: 启用)")
+        print(f"  波段灵敏度归一化: 启用 (normalize_sensitivity=True, Metashape默认)")
+        print(f"  热红外传感器: 自动排除")
 
         sensor_count = len(_iter_sensors(chunk))
         print(f"Detected sensor count: {sensor_count}")
