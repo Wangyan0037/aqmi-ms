@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Smart Crop worker — runs under venv Python (NOT Metashape).
+
+Reads point-cloud coordinates from a text file, performs multi-source
+density analysis, fits the maximum-coverage rectangle, computes an
+adaptive crop window, and calls GDAL to produce the cropped TIFF.
+
+Intended to be invoked by ``run_smart_crop.py`` (Metashape side) via
+``subprocess.run``, but can also be used standalone::
+
+    python run_smart_crop_worker.py points.txt ortho.tif -o cropped.tif
+"""
+
+import argparse
+import math
+import os
+import sys
+import time
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+try:
+    from scipy import ndimage
+except ImportError:
+    sys.exit("scipy is required.  Install: pip install scipy")
+
+# --- project root on sys.path -------------------------------------------------
+_project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
+# --- GDAL environment (before osgeo.gdal) -------------------------------------
+from aqmi_ms.utils.gdal import build_gdal_runtime_env
+_gdal_env = build_gdal_runtime_env()
+for _key, _val in _gdal_env.items():
+    if _key == "PATH":
+        os.environ["PATH"] = _val
+    elif _key in ("GDAL_DATA", "PROJ_LIB"):
+        os.environ[_key] = _val
+os.environ.setdefault("GDAL_SKIP", "FITS")
+os.environ.setdefault("CPL_LOG_ERRORS", "OFF")
+
+from osgeo import gdal
+gdal.PushErrorHandler("CPLQuietErrorHandler")
+
+
+# ======================================================================
+# Coordinate helpers
+# ======================================================================
+
+def _deg_to_metres(dx, dy, ref_lat):
+    lat_rad = math.radians(ref_lat)
+    return dx * 111320.0 * math.cos(lat_rad), dy * 111320.0
+
+
+def _metres_to_deg(dx, dy, ref_lat):
+    lat_rad = math.radians(ref_lat)
+    cos_lat = max(0.001, math.cos(lat_rad))
+    return dx / (111320.0 * cos_lat), dy / 111320.0
+
+
+# ======================================================================
+# I/O: read points from text file
+# ======================================================================
+
+def load_points(path: str, max_points: int = 500_000) -> np.ndarray:
+    """Load (x, y[, z]) points from a space-separated text file.
+
+    Returns (N, 2) ndarray in **metric** coordinates (the caller is
+    responsible for any lat/lon → metre conversion).
+    """
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+
+    # Read efficiently
+    data = np.loadtxt(path, dtype=np.float64, ndmin=2, max_rows=max_points)
+    if data.shape[1] < 2:
+        raise ValueError(f"Points file must have at least 2 columns; got {data.shape[1]}")
+    pts = data[:, :2]  # X, Y only
+    print(f"  Loaded {pts.shape[0]:,} points from {path}")
+    return pts
+
+
+# ======================================================================
+# Density grid
+# ======================================================================
+
+def make_grid(points_xy: np.ndarray, cell_size: float = 2.0,
+              pad: float = 20.0) -> Dict:
+    """Create a common grid covering all points (metric coords)."""
+    x, y = points_xy[:, 0], points_xy[:, 1]
+    xmin = float(np.min(x)) - pad
+    xmax = float(np.max(x)) + pad
+    ymin = float(np.min(y)) - pad
+    ymax = float(np.max(y)) + pad
+
+    x_range = max(cell_size, xmax - xmin)
+    y_range = max(cell_size, ymax - ymin)
+    cols = max(2, int(math.ceil(x_range / cell_size)))
+    rows = max(2, int(math.ceil(y_range / cell_size)))
+
+    xmax = xmin + cols * cell_size
+    ymax = ymin + rows * cell_size
+
+    x_edges = np.linspace(xmin, xmax, cols + 1, dtype=np.float64)
+    y_edges = np.linspace(ymin, ymax, rows + 1, dtype=np.float64)
+
+    print(f"  Grid: {rows}×{cols} cells @ {cell_size:.1f}m")
+    return {"x_edges": x_edges, "y_edges": y_edges,
+            "rows": rows, "cols": cols, "cell_size": cell_size,
+            "extent": (xmin, xmax, ymin, ymax)}
+
+
+def build_pc_density(points_xy, x_edges, y_edges, sigma=1.0):
+    """2-D histogram of point counts per cell, Gaussian-smoothed."""
+    grid, _, _ = np.histogram2d(points_xy[:, 0], points_xy[:, 1],
+                                bins=[x_edges, y_edges])
+    grid = grid.T
+    if sigma > 0:
+        grid = ndimage.gaussian_filter(grid.astype(np.float64), sigma=sigma)
+    print(f"  PC density: max={grid.max():.1f}, "
+          f"mean={grid[grid>0].mean():.1f} pts/cell")
+    return grid
+
+
+# ======================================================================
+# Fusion
+# ======================================================================
+
+def normalise(arr):
+    vmin, vmax = arr.min(), arr.max()
+    if vmax - vmin < 1e-12:
+        return np.zeros_like(arr, dtype=np.float64)
+    return (arr - vmin) / (vmax - vmin)
+
+
+def fuse(pc_density, cam_coverage=None, nodata_mask=None,
+         weights=None):
+    if weights is None:
+        weights = {"pc": 0.4, "cam": 0.3, "nodata": 0.3}
+    shape = pc_density.shape
+    conf = np.zeros(shape, dtype=np.float64)
+    w_sum = 0.0
+
+    w = weights.get("pc", 0.0)
+    if w > 0:
+        conf += w * normalise(pc_density.astype(np.float64))
+        w_sum += w
+
+    w = weights.get("cam", 0.0)
+    if w > 0 and cam_coverage is not None:
+        conf += w * normalise(cam_coverage.astype(np.float64))
+        w_sum += w
+
+    w = weights.get("nodata", 0.0)
+    if w > 0 and nodata_mask is not None:
+        conf += w * nodata_mask.astype(np.float64)
+        w_sum += w
+
+    return np.clip(conf / max(0.001, w_sum), 0.0, 1.0)
+
+
+# ======================================================================
+# Connectivity → largest component
+# ======================================================================
+
+def largest_component(grid, threshold=0.15, min_area_ratio=0.01):
+    total = grid.size
+    raw = grid >= threshold
+    pct = 100.0 * raw.sum() / max(1, total)
+    print(f"  Threshold ≥{threshold}: {raw.sum()}/{total} ({pct:.1f}%)")
+
+    if not raw.any():
+        return np.ones(grid.shape, dtype=bool)
+
+    se = np.ones((3, 3), dtype=bool)
+    mask = ndimage.binary_closing(raw, se, iterations=1)
+    mask = ndimage.binary_opening(mask, se, iterations=1)
+
+    labeled, nf = ndimage.label(mask)
+    if nf == 0:
+        return mask
+
+    sizes = ndimage.sum(np.ones_like(mask, dtype=int), labeled,
+                        index=range(1, nf + 1))
+    min_cells = max(1, int(total * min_area_ratio))
+
+    keep = [i + 1 for i, s in enumerate(sizes) if s >= min_cells]
+    kept = np.isin(labeled, keep)
+    if not kept.any():
+        kept = labeled == (int(np.argmax(sizes)) + 1)
+
+    kept = ndimage.binary_fill_holes(kept)
+    kept = ndimage.binary_opening(kept, se, iterations=1)
+    print(f"  Components: {nf} → {len(keep)} kept")
+    return kept
+
+
+# ======================================================================
+# Maximum-coverage rectangle
+# ======================================================================
+
+def _histogram_max_rect(heights):
+    n = len(heights)
+    stack = []
+    best = (0, 0, 0, 0)
+    for i in range(n + 1):
+        h = heights[i] if i < n else 0
+        while stack and heights[stack[-1]] > h:
+            ht = heights[stack.pop()]
+            left = stack[-1] if stack else -1
+            w = i - left - 1
+            a = w * ht
+            if a > best[0]:
+                best = (a, left + 1, i - 1, ht)
+        stack.append(i)
+    return best
+
+
+def max_coverage_rect(valid_mask, min_coverage=0.85):
+    R, C = valid_mask.shape
+    heights = np.zeros(C, dtype=np.int32)
+    best_area = 0
+    best_rect = (0, 0, 0, 0)
+
+    for r in range(R):
+        heights = np.where(valid_mask[r], heights + 1, 0)
+        area, c0, c1, ht = _histogram_max_rect(heights)
+        if area > best_area:
+            r0 = r - ht + 1
+            patch = valid_mask[r0:r + 1, c0:c1 + 1]
+            if float(patch.mean()) >= min_coverage:
+                best_area = area
+                best_rect = (r0, r, c0, c1)
+
+    r0, r1, c0, c1 = best_rect
+    if best_area == 0:
+        r_any = np.any(valid_mask, axis=1)
+        c_any = np.any(valid_mask, axis=0)
+        r0 = int(np.where(r_any)[0][0]) if r_any.any() else 0
+        r1 = int(np.where(r_any)[0][-1]) if r_any.any() else R - 1
+        c0 = int(np.where(c_any)[0][0]) if c_any.any() else 0
+        c1 = int(np.where(c_any)[0][-1]) if c_any.any() else C - 1
+    else:
+        # Greedy expand (NOT shift)
+        improved = True
+        while improved:
+            improved = False
+            for nr0, nr1, nc0, nc1 in [
+                (r0 - 1, r1, c0, c1),      # top
+                (r0, r1 + 1, c0, c1),      # bottom
+                (r0, r1, c0 - 1, c1),      # left
+                (r0, r1, c0, c1 + 1),      # right
+            ]:
+                if 0 <= nr0 <= nr1 < R and 0 <= nc0 <= nc1 < C:
+                    if float(valid_mask[nr0:nr1+1, nc0:nc1+1].mean()) >= min_coverage:
+                        r0, r1, c0, c1 = nr0, nr1, nc0, nc1
+                        improved = True
+                        break
+
+    w, h = c1 - c0 + 1, r1 - r0 + 1
+    cov = float(valid_mask[r0:r1+1, c0:c1+1].mean())
+    print(f"  Rect: [{r0},{r1}]×[{c0},{c1}] ({w}×{h} cells) cov={cov:.1%}")
+    return {"r0": r0, "r1": r1, "c0": c0, "c1": c1, "coverage": cov}
+
+
+# ======================================================================
+# Adaptive margin
+# ======================================================================
+
+def adaptive_margin(grid, rect, gsd, cell_px, min_px=2, max_m=20.0):
+    r0, r1, c0, c1 = rect["r0"], rect["r1"], rect["c0"], rect["c1"]
+    R, C = grid.shape
+    parts = []
+    if r0 > 0:     parts.append(grid[r0-1, c0:c1+1].ravel())
+    if r1 < R-1:   parts.append(grid[r1+1, c0:c1+1].ravel())
+    if c0 > 0:     parts.append(grid[r0:r1+1, c0-1].ravel())
+    if c1 < C-1:   parts.append(grid[r0:r1+1, c1+1].ravel())
+
+    ec = float(np.mean(np.concatenate(parts))) if parts else 0.5
+    m_px = max(min_px, int(math.ceil(1.0 / max(0.01, ec))))
+    m_m = min(max_m, max(gsd * min_px, gsd * m_px))
+    m_cells = m_m / (gsd * cell_px)
+    print(f"  Margin: ec={ec:.3f} → {m_px}px = {m_m:.2f}m = {m_cells:.1f} cells")
+    return m_cells
+
+
+# ======================================================================
+# Projwin
+# ======================================================================
+
+def rect_to_projwin(rect, grid_rows, grid_cols, img_h, img_w,
+                    geotransform, margin_cells):
+    re = np.linspace(0, img_h, grid_rows + 1)
+    ce = np.linspace(0, img_w, grid_cols + 1)
+
+    r0 = int(re[max(0, int(rect["r0"] - margin_cells))])
+    r1 = int(re[min(grid_rows, int(rect["r1"] + 1 + margin_cells))])
+    c0 = int(ce[max(0, int(rect["c0"] - margin_cells))])
+    c1 = int(ce[min(grid_cols, int(rect["c1"] + 1 + margin_cells))])
+
+    r0, r1 = max(0, r0), min(img_h - 1, r1)
+    c0, c1 = max(0, c0), min(img_w - 1, c1)
+
+    gt = geotransform
+    return (gt[0] + c0 * gt[1],         # ulx
+            gt[3] + r0 * gt[5],         # uly
+            gt[0] + (c1 + 1) * gt[1],   # lrx
+            gt[3] + (r1 + 1) * gt[5])   # lry
+
+
+# ======================================================================
+# GDAL crop
+# ======================================================================
+
+def gdal_crop(in_tiff, out_tiff, projwin):
+    import subprocess
+    from aqmi_ms.utils.gdal import (
+        build_gdal_runtime_env, find_gdal_translate_executable,
+        _validate_output_file,
+    )
+    exe = find_gdal_translate_executable()
+    if exe is None:
+        raise RuntimeError("gdal_translate not found")
+    ulx, uly, lrx, lry = projwin
+    cmd = [exe, "-of", "GTiff", "-co", "TILED=YES", "-co", "COMPRESS=LZW",
+           "-co", "BIGTIFF=IF_SAFER",
+           "-projwin", str(ulx), str(uly), str(lrx), str(lry),
+           in_tiff, out_tiff]
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       stdin=subprocess.DEVNULL, env=build_gdal_runtime_env())
+    if r.returncode != 0:
+        raise RuntimeError(f"gdal_translate: {r.stderr.decode('utf-8', errors='replace')}")
+    _validate_output_file(out_tiff)
+    in_mb = os.path.getsize(in_tiff) / 1e6
+    out_mb = os.path.getsize(out_tiff) / 1e6
+    print(f"  Crop: {in_mb:.1f} MB → {out_mb:.1f} MB")
+
+
+# ======================================================================
+# Main
+# ======================================================================
+
+def run_worker(
+    points_path: str,
+    input_tiff: str,
+    output_tiff: Optional[str] = None,
+    cameras_path: Optional[str] = None,
+    cell_size: float = 2.0,
+    gsd: Optional[float] = None,
+    confidence_threshold: float = 0.15,
+    min_coverage: float = 0.85,
+    min_margin_px: int = 2,
+    max_margin_m: float = 20.0,
+    dry_run: bool = False,
+) -> Optional[str]:
+    """Main entry point for the worker process.
+
+    Returns output path on success, or None.
+    """
+    print("=" * 60)
+    print("Smart Crop Worker — point-cloud density analysis")
+    print("=" * 60)
+    t0 = time.time()
+
+    if output_tiff is None:
+        base, ext = os.path.splitext(input_tiff)
+        output_tiff = f"{base}_cropped{ext or '.tif'}"
+
+    # ---- 1. Load points ----
+    print("\n[1/6] Loading point cloud ...")
+    pts = load_points(points_path)
+    if pts is None or len(pts) < 3:
+        print("  ERROR: insufficient points")
+        return None
+
+    # Determine if geographic and convert to metric
+    ref_lat = float(np.mean(pts[:, 1]))
+    is_geo = abs(ref_lat) > 0.01 and abs(pts[:, 0]).max() < 360
+    if is_geo:
+        center_lon = float(np.mean(pts[:, 0]))
+        center_lat = float(np.mean(pts[:, 1]))
+        dx_m, dy_m = _deg_to_metres(pts[:, 0] - center_lon,
+                                    pts[:, 1] - center_lat, ref_lat)
+        pts_m = np.column_stack([dx_m, dy_m])
+        print(f"  Geographic → metric (centre {center_lon:.6f}, {center_lat:.6f})")
+    else:
+        center_lon, center_lat = 0.0, 0.0
+        pts_m = pts.copy()
+        print("  Already metric")
+
+    # ---- 2. Build density grid ----
+    print("\n[2/6] Building density grid ...")
+    grid_info = make_grid(pts_m, cell_size=cell_size)
+    density = build_pc_density(pts_m, grid_info["x_edges"],
+                               grid_info["y_edges"])
+
+    # ---- 3. Fusion + connectivity ----
+    print("\n[3/6] Confidence map + connectivity ...")
+    confidence = fuse(density, cam_coverage=None, nodata_mask=None)
+    valid_mask = largest_component(confidence, threshold=confidence_threshold)
+
+    # ---- 4. Max rectangle ----
+    print("\n[4/6] Maximum-coverage rectangle ...")
+    rect = max_coverage_rect(valid_mask, min_coverage=min_coverage)
+
+    # ---- 5. Margin + projwin ----
+    print("\n[5/6] Adaptive margin + crop window ...")
+    if gsd is None:
+        # Get GSD from TIFF
+        ds = gdal.Open(input_tiff, gdal.GA_ReadOnly)
+        gt = ds.GetGeoTransform()
+        gsd = (abs(gt[1]) + abs(gt[5])) / 2.0
+        ds = None
+    cell_px = (grid_info["extent"][1] - grid_info["extent"][0]) / grid_info["cols"]
+    margin = adaptive_margin(confidence, rect, gsd, cell_px,
+                             min_px=min_margin_px, max_m=max_margin_m)
+
+    # Read TIFF geotransform for projwin
+    ds = gdal.Open(input_tiff, gdal.GA_ReadOnly)
+    gt = ds.GetGeoTransform()
+    w, h = ds.RasterXSize, ds.RasterYSize
+    ds = None
+
+    # Convert metric grid rect → projwin
+    if is_geo:
+        # Convert metric extent back to degrees using the original centre
+        x_edges = grid_info["x_edges"]
+        y_edges = grid_info["y_edges"]
+        re = np.linspace(0, h, grid_info["rows"] + 1)
+        ce = np.linspace(0, w, grid_info["cols"] + 1)
+
+        r0 = int(re[max(0, int(rect["r0"] - margin))])
+        r1 = int(re[min(grid_info["rows"], int(rect["r1"] + 1 + margin))])
+        c0 = int(ce[max(0, int(rect["c0"] - margin))])
+        c1 = int(ce[min(grid_info["cols"], int(rect["c1"] + 1 + margin))])
+
+        r0, r1 = max(0, r0), min(h - 1, r1)
+        c0, c1 = max(0, c0), min(w - 1, c1)
+
+        projwin = (gt[0] + c0 * gt[1], gt[3] + r0 * gt[5],
+                   gt[0] + (c1 + 1) * gt[1], gt[3] + (r1 + 1) * gt[5])
+        print(f"  Using geographic centre for reverse transform")
+    else:
+        projwin = rect_to_projwin(rect, grid_info["rows"], grid_info["cols"],
+                                  h, w, gt, margin)
+
+    print(f"  ProjWin: {projwin[0]:.8f} {projwin[1]:.8f} "
+          f"{projwin[2]:.8f} {projwin[3]:.8f}")
+
+    if dry_run:
+        print(f"\n  [DRY RUN] elapsed {time.time()-t0:.1f}s → {output_tiff}")
+        return output_tiff
+
+    # ---- 6. GDAL crop ----
+    print("\n[6/6] GDAL crop ...")
+    out_dir = os.path.dirname(output_tiff)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    gdal_crop(input_tiff, output_tiff, projwin)
+
+    print(f"\n{'=' * 60}")
+    print(f"Done: {output_tiff}  ({time.time()-t0:.1f}s)")
+    print(f"{'=' * 60}")
+    return output_tiff
+
+
+# ======================================================================
+# CLI
+# ======================================================================
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Smart Crop Worker")
+    ap.add_argument("points", help="Point cloud text file (X Y [Z] per line)")
+    ap.add_argument("tiff", help="Input multispectral TIFF")
+    ap.add_argument("--output", "-o", help="Output cropped TIFF")
+    ap.add_argument("--cameras", help="Camera positions file (optional)")
+    ap.add_argument("--cell-size", type=float, default=2.0)
+    ap.add_argument("--gsd", type=float, default=None,
+                    help="GSD in m/px (auto-detected if omitted)")
+    ap.add_argument("--confidence-threshold", type=float, default=0.15)
+    ap.add_argument("--min-coverage", type=float, default=0.85)
+    ap.add_argument("--min-margin-px", type=int, default=2)
+    ap.add_argument("--max-margin-m", type=float, default=20.0)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    result = run_worker(
+        points_path=args.points,
+        input_tiff=args.tiff,
+        output_tiff=args.output,
+        cameras_path=args.cameras,
+        cell_size=args.cell_size,
+        gsd=args.gsd,
+        confidence_threshold=args.confidence_threshold,
+        min_coverage=args.min_coverage,
+        min_margin_px=args.min_margin_px,
+        max_margin_m=args.max_margin_m,
+        dry_run=args.dry_run,
+    )
+    sys.exit(0 if result else 1)

@@ -1,28 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Smart ROI crop runner — standalone CLI for post-pipeline cropping.
+Smart Crop runner — Metashape side.
 
-Fuses multi-source data (point-cloud density, camera coverage, 4-band
-NoData mask) to automatically identify the continuous, stable valid-data
-region, fits a maximum-coverage rectangle with adaptive safety margin,
-and applies a strictly synchronised 4-band GDAL crop.
+Extracts dense/sparse point-cloud coordinates from a Metashape project,
+writes them to a temporary text file, then delegates the heavy analysis
+and GDAL cropping to ``run_smart_crop_worker.py`` running under the
+project's venv Python (which has numpy, scipy, and GDAL).
 
 Usage::
 
-    metashape.exe -r run_smart_crop.py                          \\
-        F:/data/multispectral_project.psx                       \\
-        F:/output/ortho_reflectance.tif                         \\
-        --output F:/output/ortho_cropped.tif                    \\
-        --cell-size 2.0 --ortho-gsd 0.05
-
-If *--output* is omitted, ``<input>_cropped.tif`` is used.
-If *--project* is a folder, the script searches for a .psx inside.
+    metashape.exe -r run_smart_crop.py project.psx ortho.tif
+    metashape.exe -r run_smart_crop.py project.psx ortho.tif -o cropped.tif
+    metashape.exe -r run_smart_crop.py output_folder/              # auto-detect
 """
 
 import argparse
 import os
+import subprocess
 import sys
+import tempfile
+import time
 
 
 def _ensure_project_root_on_path():
@@ -34,112 +32,262 @@ def _ensure_project_root_on_path():
     return project_root
 
 
-_ensure_project_root_on_path()
+_project_root = _ensure_project_root_on_path()
 
 import Metashape
 
 
 # ---------------------------------------------------------------------------
-# Path resolution helpers
+# Path resolution
 # ---------------------------------------------------------------------------
 
-def _resolve_project_path(path: str) -> str:
+def _resolve_project(path: str) -> str:
     if os.path.isfile(path) and path.lower().endswith(".psx"):
         return os.path.abspath(path)
     if os.path.isdir(path):
-        candidate = os.path.join(path, "multispectral_project.psx")
-        if os.path.isfile(candidate):
-            return os.path.abspath(candidate)
         for name in os.listdir(path):
             if name.lower().endswith(".psx"):
                 return os.path.abspath(os.path.join(path, name))
-    raise FileNotFoundError(
-        f"Not a valid Metashape project: {path}. "
-        "Provide a .psx file or a folder containing one."
-    )
+        # Try default name
+        candidate = os.path.join(path, "multispectral_project.psx")
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    raise FileNotFoundError(f"No .psx found in/at: {path}")
 
 
-def _resolve_tiff_path(path: str) -> str:
+def _resolve_tiff(path: str) -> str:
     if os.path.isfile(path) and path.lower().endswith((".tif", ".tiff")):
         return os.path.abspath(path)
     if os.path.isdir(path):
         tiffs = sorted(
             [os.path.join(path, n) for n in os.listdir(path)
              if n.lower().endswith((".tif", ".tiff"))],
-            key=os.path.getmtime,
-            reverse=True,
+            key=os.path.getmtime, reverse=True,
         )
         if tiffs:
             return os.path.abspath(tiffs[0])
-    raise FileNotFoundError(
-        f"Input TIFF not found: {path}. Provide a .tif path or a folder."
-    )
+    raise FileNotFoundError(f"No .tif found in/at: {path}")
+
+
+def _find_venv_python(project_root: str) -> str:
+    """Locate the venv Python executable."""
+    candidates = [
+        os.path.join(project_root, ".venv", "Scripts", "python.exe"),
+        os.path.join(project_root, ".venv", "bin", "python3"),
+        os.path.join(project_root, ".venv", "bin", "python"),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return os.path.abspath(c)
+
+    # Fallback: just try "python"
+    return "python"
+
+
+# ---------------------------------------------------------------------------
+# Point extraction (Metashape API only, no numpy needed here)
+# ---------------------------------------------------------------------------
+
+def _extract_dense_points(chunk, max_points=500_000):
+    """Extract dense point cloud → list of (x, y, z) tuples."""
+    pc = getattr(chunk, "point_cloud", None)
+    if pc is None:
+        return None
+    try:
+        if hasattr(pc, "point_count") and pc.point_count == 0:
+            return None
+    except Exception:
+        pass
+
+    reader = None
+    try:
+        reader = Metashape.PointCloud.Reader()
+        reader.open(pc)
+        pts = []
+        step = 200_000
+        while len(pts) < max_points:
+            batch = reader.read(step)
+            if len(batch) == 0:
+                break
+            for p in batch:
+                pts.append((float(p.position.x),
+                            float(p.position.y),
+                            float(p.position.z)))
+            if len(pts) >= max_points:
+                break
+        reader.close()
+        reader = None
+        return pts
+    except Exception as exc:
+        print(f"  Warning: dense cloud read failed: {exc}")
+        return None
+    finally:
+        if reader is not None:
+            reader = None
+
+
+def _extract_tie_points(chunk, max_points=500_000):
+    """Extract sparse tie points → list of (x, y, z) tuples."""
+    tp = getattr(chunk, "tie_points", None)
+    if tp is None:
+        return None
+    points = getattr(tp, "points", None)
+    if points is None or len(points) == 0:
+        return None
+
+    pts = []
+    for pt in points:
+        if not pt.valid:
+            continue
+        c = getattr(pt, "coord", None)
+        if c is not None:
+            pts.append((float(c.x), float(c.y), float(c.z)))
+            if len(pts) >= max_points:
+                break
+    return pts if pts else None
+
+
+def _subsample(pts, max_n):
+    """Deterministic sub-sampling (every n-th point)."""
+    if len(pts) <= max_n:
+        return pts
+    step = len(pts) // max_n
+    return [pts[i] for i in range(0, len(pts), max(1, step))][:max_n]
+
+
+def _write_points_file(filepath, pts):
+    """Write (x, y, z) tuples as space-separated text."""
+    with open(filepath, "w", encoding="ascii") as f:
+        for x, y, z in pts:
+            f.write(f"{x:.6f} {y:.6f} {z:.4f}\n")
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
-def run_smart_crop_cli(
+def run_smart_crop(
     project_path: str,
     input_tiff: str,
     output_tiff: str = None,
     cell_size: float = 2.0,
-    ortho_gsd: float = 0.05,
+    gsd: float = None,
     confidence_threshold: float = 0.15,
     min_coverage: float = 0.85,
+    min_margin_px: int = 2,
+    max_margin_m: float = 20.0,
     use_dense: bool = True,
     max_points: int = 500_000,
     dry_run: bool = False,
     keep_project: bool = False,
 ):
-    from smart_crop import smart_crop_pipeline
+    """Extract points from Metashape, delegate to venv worker for analysis+GDAL."""
+    project_path = _resolve_project(project_path)
+    input_tiff = _resolve_tiff(input_tiff)
 
-    project_path = _resolve_project_path(project_path)
-    input_tiff = _resolve_tiff_path(input_tiff)
+    worker_script = os.path.join(
+        _project_root, "aqmi_ms", "joint", "run_smart_crop_worker.py",
+    )
+    if not os.path.isfile(worker_script):
+        print(f"ERROR: worker script not found: {worker_script}")
+        return False
+
+    venv_python = _find_venv_python(_project_root)
+    print(f"Venv Python: {venv_python}")
 
     doc = None
+    tmp_points = None
     try:
+        # --- Open Metashape project ---
         print(f"\nLoading project: {project_path}")
         doc = Metashape.Document()
-        doc.open(project_path, read_only=not keep_project, ignore_lock=True)
+        doc.open(project_path, read_only=True, ignore_lock=True)
 
-        # Find a chunk with point data
+        # --- Find a valid chunk ---
         valid_chunk = None
         for i, c in enumerate(doc.chunks):
-            print(f"  Chunk[{i}]: '{c.label}' — {len(c.cameras)} cameras")
             has_cloud = getattr(c, "point_cloud", None) is not None
             has_tie = getattr(c, "tie_points", None) is not None
+            print(f"  Chunk[{i}]: '{c.label}' cameras={len(c.cameras)} "
+                  f"dense={'Y' if has_cloud else 'N'} tie={'Y' if has_tie else 'N'}")
             if has_cloud or has_tie:
                 valid_chunk = c
-                print(f"    → selected for Smart ROI analysis")
                 break
 
         if valid_chunk is None:
-            print("Error: No chunk with point cloud or tie points found")
+            print("ERROR: No chunk with point cloud or tie points found")
             return False
 
-        result = smart_crop_pipeline(
-            valid_chunk,
-            input_tiff=input_tiff,
-            output_tiff=output_tiff,
-            cell_size=cell_size,
-            ortho_gsd=ortho_gsd,
-            confidence_threshold=confidence_threshold,
-            min_coverage=min_coverage,
-            use_dense=use_dense,
-            max_points=max_points,
-            weights=None,       # use default weights
-            dry_run=dry_run,
+        # --- Extract points ---
+        print("\nExtracting point cloud ...")
+        pts = None
+        source_label = ""
+        if use_dense:
+            pts = _extract_dense_points(valid_chunk, max_points=max_points)
+            source_label = "dense cloud"
+        if pts is None:
+            pts = _extract_tie_points(valid_chunk, max_points=max_points)
+            source_label = "sparse tie points"
+
+        if pts is None or len(pts) < 3:
+            print("ERROR: Insufficient points for analysis")
+            return False
+
+        pts = _subsample(pts, max_points)
+        print(f"  {len(pts):,} points from {source_label}")
+
+        # --- Write points to temp file ---
+        tmp_fd, tmp_points = tempfile.mkstemp(
+            suffix=".txt", prefix="smart_crop_pts_",
+        )
+        os.close(tmp_fd)
+        _write_points_file(tmp_points, pts)
+        file_mb = os.path.getsize(tmp_points) / 1e6
+        print(f"  Saved to: {tmp_points} ({file_mb:.1f} MB)")
+
+        # Release Metashape resources before subprocess
+        valid_chunk = None
+        doc = None
+
+        # --- Build worker command ---
+        cmd = [
+            venv_python, worker_script,
+            tmp_points,
+            input_tiff,
+            "--cell-size", str(cell_size),
+            "--confidence-threshold", str(confidence_threshold),
+            "--min-coverage", str(min_coverage),
+            "--min-margin-px", str(min_margin_px),
+            "--max-margin-m", str(max_margin_m),
+        ]
+        if output_tiff:
+            cmd.extend(["--output", output_tiff])
+        if gsd is not None:
+            cmd.extend(["--gsd", str(gsd)])
+        if dry_run:
+            cmd.append("--dry-run")
+
+        print(f"\nLaunching worker:\n  {' '.join(cmd)}\n")
+        t0 = time.time()
+
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
         )
 
-        if result is None:
+        # Print worker output
+        print(result.stdout)
+
+        elapsed = time.time() - t0
+        if result.returncode == 0:
+            print(f"\nSmart crop completed successfully ({elapsed:.1f}s)")
+            return True
+        else:
+            print(f"\nWorker failed with code {result.returncode}")
             return False
-
-        if keep_project:
-            doc.save(project_path)
-
-        return True
 
     except Exception as exc:
         print(f"Smart crop failed: {exc}")
@@ -148,6 +296,12 @@ def run_smart_crop_cli(
         return False
     finally:
         doc = None
+        # Clean up temp file
+        if tmp_points and os.path.exists(tmp_points):
+            try:
+                os.remove(tmp_points)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -156,55 +310,48 @@ def run_smart_crop_cli(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Smart ROI crop — multi-source fusion for clean rectangular output",
+        description="Smart Crop — Metashape point extraction + venv analysis",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   metashape.exe -r run_smart_crop.py project.psx ortho.tif
   metashape.exe -r run_smart_crop.py project.psx ortho.tif -o cropped.tif
-  metashape.exe -r run_smart_crop.py output/ output/ --dry-run
-  metashape.exe -r run_smart_crop.py proj.psx ortho.tif --ortho-gsd 0.03 --cell-size 1.0
+  metashape.exe -r run_smart_crop.py output_dir/          # auto-detect
         """,
     )
-
-    parser.add_argument("project", help="Metashape .psx path or folder")
-    parser.add_argument("tiff", nargs="?", help="Input TIFF path or folder")
-    parser.add_argument("--output", "-o", help="Output cropped TIFF path")
-    parser.add_argument("--cell-size", type=float, default=2.0,
-                        help="Grid cell size in metres (default: 2.0)")
-    parser.add_argument("--ortho-gsd", type=float, default=0.05,
-                        help="Orthomosaic GSD in m/px (default: 0.05)")
-    parser.add_argument("--confidence-threshold", type=float, default=0.15,
-                        help="Confidence binarisation threshold (default: 0.15)")
-    parser.add_argument("--min-coverage", type=float, default=0.85,
-                        help="Minimum valid fraction in fitted rect (default: 0.85)")
-    parser.add_argument("--no-dense", action="store_false", dest="use_dense",
-                        help="Use sparse tie points instead of dense cloud")
-    parser.add_argument("--max-points", type=int, default=500_000,
-                        help="Max points for analysis (default: 500000)")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Compute and report extent without writing")
-    parser.add_argument("--keep-project", action="store_true",
-                        help="Save project after processing")
+    parser.add_argument("project", help="Metashape .psx or folder")
+    parser.add_argument("tiff", nargs="?", help="Input TIFF or folder")
+    parser.add_argument("--output", "-o", help="Output cropped TIFF")
+    parser.add_argument("--cell-size", type=float, default=2.0)
+    parser.add_argument("--gsd", type=float, default=None)
+    parser.add_argument("--confidence-threshold", type=float, default=0.15)
+    parser.add_argument("--min-coverage", type=float, default=0.85)
+    parser.add_argument("--min-margin-px", type=int, default=2)
+    parser.add_argument("--max-margin-m", type=float, default=20.0)
+    parser.add_argument("--no-dense", action="store_false", dest="use_dense")
+    parser.add_argument("--max-points", type=int, default=500_000)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--keep-project", action="store_true")
 
     args = parser.parse_args()
 
     tiff_path = args.tiff
     if tiff_path is None:
-        tiff_path = os.path.dirname(_resolve_project_path(args.project))
+        tiff_path = os.path.dirname(_resolve_project(args.project))
 
-    success = run_smart_crop_cli(
+    success = run_smart_crop(
         project_path=args.project,
         input_tiff=tiff_path,
         output_tiff=args.output,
         cell_size=args.cell_size,
-        ortho_gsd=args.ortho_gsd,
+        gsd=args.gsd,
         confidence_threshold=args.confidence_threshold,
         min_coverage=args.min_coverage,
+        min_margin_px=args.min_margin_px,
+        max_margin_m=args.max_margin_m,
         use_dense=args.use_dense,
         max_points=args.max_points,
         dry_run=args.dry_run,
         keep_project=args.keep_project,
     )
-
     sys.exit(0 if success else 1)
