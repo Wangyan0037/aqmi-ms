@@ -300,8 +300,6 @@ def run_smart_crop(
             cmd.extend(["--output", output_tiff])
         if is_geo:
             cmd.append("--is-geo")
-        if gsd is not None:
-            cmd.extend(["--gsd", str(gsd)])
         if dry_run:
             cmd.append("--dry-run")
 

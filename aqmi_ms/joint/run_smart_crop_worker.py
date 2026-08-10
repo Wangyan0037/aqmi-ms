@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Smart Crop worker — runs under venv Python (NOT Metashape).
+Smart Crop worker -- runs under venv Python (NOT Metashape).
 
 Reads point-cloud coordinates from a text file, performs multi-source
 density analysis, fits the maximum-coverage rectangle, computes an
@@ -117,7 +117,7 @@ def filter_outliers(points_xy: np.ndarray, percentile: float = 0.5) -> np.ndarra
     x_lo, x_hi = np.percentile(x, [percentile, 100.0 - percentile])
     y_lo, y_hi = np.percentile(y, [percentile, 100.0 - percentile])
 
-    # Also filter by robust range: exclude points > 5× IQR from median
+    # Also filter by robust range: exclude points > 5x IQR from median
     x_iqr = np.percentile(x, 75) - np.percentile(x, 25)
     y_iqr = np.percentile(y, 75) - np.percentile(y, 25)
     x_med, y_med = np.median(x), np.median(y)
@@ -162,7 +162,7 @@ def make_grid(points_xy: np.ndarray, cell_size: float = 2.0,
     x_edges = np.linspace(xmin, xmax, cols + 1, dtype=np.float64)
     y_edges = np.linspace(ymin, ymax, rows + 1, dtype=np.float64)
 
-    print(f"  Grid: {rows}×{cols} cells @ {cell_size:.1f}m")
+    print(f"  Grid: {rows}x{cols} cells @ {cell_size:.1f}m")
     return {"x_edges": x_edges, "y_edges": y_edges,
             "rows": rows, "cols": cols, "cell_size": cell_size,
             "extent": (xmin, xmax, ymin, ymax)}
@@ -218,14 +218,14 @@ def fuse(pc_density, cam_coverage=None, nodata_mask=None,
 
 
 # ======================================================================
-# Connectivity → largest component
+# Connectivity -> largest component
 # ======================================================================
 
 def largest_component(grid, threshold=0.15, min_area_ratio=0.01):
     total = grid.size
     raw = grid >= threshold
     pct = 100.0 * raw.sum() / max(1, total)
-    print(f"  Threshold ≥{threshold}: {raw.sum()}/{total} ({pct:.1f}%)")
+    print(f"  Threshold >={threshold}: {raw.sum()}/{total} ({pct:.1f}%)")
 
     if not raw.any():
         return np.ones(grid.shape, dtype=bool)
@@ -249,7 +249,7 @@ def largest_component(grid, threshold=0.15, min_area_ratio=0.01):
 
     kept = ndimage.binary_fill_holes(kept)
     kept = ndimage.binary_opening(kept, se, iterations=1)
-    print(f"  Components: {nf} → {len(keep)} kept")
+    print(f"  Components: {nf} -> {len(keep)} kept")
     return kept
 
 
@@ -317,7 +317,7 @@ def max_coverage_rect(valid_mask, min_coverage=0.85):
 
     w, h = c1 - c0 + 1, r1 - r0 + 1
     cov = float(valid_mask[r0:r1+1, c0:c1+1].mean())
-    print(f"  Rect: [{r0},{r1}]×[{c0},{c1}] ({w}×{h} cells) cov={cov:.1%}")
+    print(f"  Rect: [{r0},{r1}]x[{c0},{c1}] ({w}x{h} cells) cov={cov:.1%}")
     return {"r0": r0, "r1": r1, "c0": c0, "c1": c1, "coverage": cov}
 
 
@@ -325,7 +325,15 @@ def max_coverage_rect(valid_mask, min_coverage=0.85):
 # Adaptive margin
 # ======================================================================
 
-def adaptive_margin(grid, rect, gsd, cell_px, min_px=2, max_m=20.0):
+def adaptive_margin(grid, rect, cell_size_m, gsd_m_per_px,
+                    min_px=2, max_m=20.0):
+    """Adaptive margin in grid-cell units.
+
+    Parameters
+    ----------
+    cell_size_m : float  -- grid cell side length in **metres**.
+    gsd_m_per_px : float -- orthomosaic GSD in **metres per pixel**.
+    """
     r0, r1, c0, c1 = rect["r0"], rect["r1"], rect["c0"], rect["c1"]
     R, C = grid.shape
     parts = []
@@ -336,9 +344,11 @@ def adaptive_margin(grid, rect, gsd, cell_px, min_px=2, max_m=20.0):
 
     ec = float(np.mean(np.concatenate(parts))) if parts else 0.5
     m_px = max(min_px, int(math.ceil(1.0 / max(0.01, ec))))
-    m_m = min(max_m, max(gsd * min_px, gsd * m_px))
-    m_cells = m_m / (gsd * cell_px)
-    print(f"  Margin: ec={ec:.3f} → {m_px}px = {m_m:.2f}m = {m_cells:.1f} cells")
+    m_m = gsd_m_per_px * m_px
+    m_m = min(max_m, m_m)
+    m_cells = m_m / cell_size_m
+    print(f"  Margin: ec={ec:.3f} -> {m_px} px = {m_m:.2f} m = {m_cells:.1f} cells"
+          f"  (GSD={gsd_m_per_px:.4f} m/px, cell={cell_size_m:.1f} m)")
     return m_cells
 
 
@@ -391,7 +401,7 @@ def gdal_crop(in_tiff, out_tiff, projwin):
     _validate_output_file(out_tiff)
     in_mb = os.path.getsize(in_tiff) / 1e6
     out_mb = os.path.getsize(out_tiff) / 1e6
-    print(f"  Crop: {in_mb:.1f} MB → {out_mb:.1f} MB")
+    print(f"  Crop: {in_mb:.1f} MB -> {out_mb:.1f} MB")
 
 
 # ======================================================================
@@ -404,7 +414,6 @@ def run_worker(
     output_tiff: Optional[str] = None,
     cameras_path: Optional[str] = None,
     cell_size: float = 2.0,
-    gsd: Optional[float] = None,
     confidence_threshold: float = 0.15,
     min_coverage: float = 0.85,
     min_margin_px: int = 2,
@@ -416,7 +425,7 @@ def run_worker(
     Returns output path on success, or None.
     """
     print("=" * 60)
-    print("Smart Crop Worker — point-cloud density analysis")
+    print("Smart Crop Worker -- point-cloud density analysis")
     print("=" * 60)
     t0 = time.time()
 
@@ -445,7 +454,7 @@ def run_worker(
         dx_m, dy_m = _deg_to_metres(pts[:, 0] - center_lon,
                                     pts[:, 1] - center_lat, ref_lat)
         pts_m = np.column_stack([dx_m, dy_m])
-        print(f"  Geographic → metric (centre {center_lon:.6f}, {center_lat:.6f})")
+        print(f"  Geographic -> metric (centre {center_lon:.6f}, {center_lat:.6f})")
     else:
         center_lon, center_lat = 0.0, 0.0
         pts_m = pts.copy()
@@ -468,23 +477,26 @@ def run_worker(
 
     # ---- 5. Margin + projwin ----
     print("\n[5/6] Adaptive margin + crop window ...")
-    if gsd is None:
-        # Get GSD from TIFF
-        ds = gdal.Open(input_tiff, gdal.GA_ReadOnly)
-        gt = ds.GetGeoTransform()
-        gsd = (abs(gt[1]) + abs(gt[5])) / 2.0
-        ds = None
-    cell_px = (grid_info["extent"][1] - grid_info["extent"][0]) / grid_info["cols"]
-    margin = adaptive_margin(confidence, rect, gsd, cell_px,
-                             min_px=min_margin_px, max_m=max_margin_m)
 
-    # Read TIFF geotransform for projwin
+    # Read TIFF geotransform -- need it for both GSD and projwin
     ds = gdal.Open(input_tiff, gdal.GA_ReadOnly)
     gt = ds.GetGeoTransform()
     w, h = ds.RasterXSize, ds.RasterYSize
     ds = None
 
-    # Convert metric grid rect → projwin
+    # Compute GSD in METRES per pixel
+    gsd_crs = (abs(gt[1]) + abs(gt[5])) / 2.0  # CRS units per pixel
+    if is_geo:
+        # Convert degree/pixel -> metre/pixel (approximate)
+        gsd_m = gsd_crs * 111320.0
+    else:
+        gsd_m = gsd_crs  # already metres
+
+    cell_size_m = grid_info["cell_size"]  # grid cell in metres
+    margin = adaptive_margin(confidence, rect, cell_size_m, gsd_m,
+                             min_px=min_margin_px, max_m=max_margin_m)
+
+    # Convert metric grid rect -> projwin
     if is_geo:
         # Convert metric extent back to degrees using the original centre
         x_edges = grid_info["x_edges"]
@@ -511,7 +523,7 @@ def run_worker(
           f"{projwin[2]:.8f} {projwin[3]:.8f}")
 
     if dry_run:
-        print(f"\n  [DRY RUN] elapsed {time.time()-t0:.1f}s → {output_tiff}")
+        print(f"\n  [DRY RUN] elapsed {time.time()-t0:.1f}s -> {output_tiff}")
         return output_tiff
 
     # ---- 6. GDAL crop ----
@@ -538,8 +550,6 @@ if __name__ == "__main__":
     ap.add_argument("--output", "-o", help="Output cropped TIFF")
     ap.add_argument("--cameras", help="Camera positions file (optional)")
     ap.add_argument("--cell-size", type=float, default=2.0)
-    ap.add_argument("--gsd", type=float, default=None,
-                    help="GSD in m/px (auto-detected if omitted)")
     ap.add_argument("--confidence-threshold", type=float, default=0.15)
     ap.add_argument("--min-coverage", type=float, default=0.85)
     ap.add_argument("--min-margin-px", type=int, default=2)
@@ -555,7 +565,6 @@ if __name__ == "__main__":
         output_tiff=args.output,
         cameras_path=args.cameras,
         cell_size=args.cell_size,
-        gsd=args.gsd,
         confidence_threshold=args.confidence_threshold,
         min_coverage=args.min_coverage,
         min_margin_px=args.min_margin_px,
