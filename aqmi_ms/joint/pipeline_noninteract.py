@@ -238,6 +238,7 @@ def pipeline_noninteract(
     skip_normalize_reflectance=False,
     reflectance_normalization_divisor=None,
     ms_band_indices=None,
+    keep_project=False,
 ):
     """
     多光谱数据非交互式完整流程自动化
@@ -649,21 +650,24 @@ def pipeline_noninteract(
         # ========== 释放资源 & 清理 ==========
         chunk, doc = release_metashape_handles_for_cleanup(chunk, doc)
 
-        print(f"\n清理中间项目文件...")
-        cleanup_targets = [
-            os.path.basename(project_path),
-            os.path.basename(project_path).replace('.psx', '.files'),
-        ]
+        if keep_project:
+            print(f"\n保留工程文件 (--keep-project): {project_path}")
+        else:
+            print(f"\n清理中间项目文件...")
+            cleanup_targets = [
+                os.path.basename(project_path),
+                os.path.basename(project_path).replace('.psx', '.files'),
+            ]
 
-        for name in cleanup_targets:
-            target_path = os.path.join(project_base, name)
-            existed = os.path.exists(target_path)
-            try:
-                safe_remove_path(target_path)
-                if existed and not os.path.exists(target_path):
-                    print(f"已删除: {name}")
-            except Exception as e:
-                print(f"删除失败: {name}, 错误: {e}")
+            for name in cleanup_targets:
+                target_path = os.path.join(project_base, name)
+                existed = os.path.exists(target_path)
+                try:
+                    safe_remove_path(target_path)
+                    if existed and not os.path.exists(target_path):
+                        print(f"已删除: {name}")
+                except Exception as e:
+                    print(f"删除失败: {name}, 错误: {e}")
 
         # ========== 完成 ==========
         print(f"\n" + "=" * 60)
@@ -717,6 +721,11 @@ if __name__ == "__main__":
         help="要保留的多光谱波段索引（1-based），逗号分隔，默认 1,2,3,4 "
              "(Band 1: Green, Band 2: Red, Band 3: RedEdge, Band 4: NIR)",
     )
+    parser.add_argument(
+        "--keep-project",
+        action="store_true",
+        help="保留 Metashape 工程文件 (.psx)，用于后续 Smart ROI 裁切等后处理",
+    )
 
     args = parser.parse_args()
 
@@ -738,6 +747,7 @@ if __name__ == "__main__":
         skip_normalize_reflectance=args.skip_normalize_reflectance,
         reflectance_normalization_divisor=args.reflectance_divisor,
         ms_band_indices=ms_band_indices,
+        keep_project=args.keep_project,
     )
 
     if success:
