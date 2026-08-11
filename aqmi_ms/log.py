@@ -52,11 +52,6 @@ DEVELOPMENT_LOGGING = {
             "level": selected_log_level,
             "propagate": True,
         },
-        "uvicorn": {
-            "level": "CRITICAL",
-            "handlers": ["console"],
-            "propagate": True,
-        },
     },
 }
 

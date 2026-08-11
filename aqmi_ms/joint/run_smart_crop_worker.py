@@ -260,24 +260,48 @@ def largest_component(grid, threshold=0.15, min_area_ratio=0.01):
 def grow_rect_from_center(
     confidence: np.ndarray,
     stop_threshold: float = 0.02,
+    stop_threshold_top: Optional[float] = None,
+    stop_threshold_bottom: Optional[float] = None,
+    stop_threshold_left: Optional[float] = None,
+    stop_threshold_right: Optional[float] = None,
     max_shrink_ratio: float = 0.80,
+    max_shrink_ratio_row: Optional[float] = None,
+    max_shrink_ratio_col: Optional[float] = None,
 ) -> Dict:
     """Grow a rectangle outward from the density centre-of-mass.
 
     Starts with a small seed at the weighted centre of *confidence*,
     then expands each edge one cell at a time.  An expansion is
     accepted when the **mean confidence of the new row/column** is
-    >= *stop_threshold*.
+    >= the per-edge *stop_threshold* (falling back to the global
+    *stop_threshold* when a per-edge value is ``None``).
+
+    Higher per-edge stop_threshold → stops earlier on that edge → more
+    cropping on that side.  Lower → keeps growing → less cropping.
 
     The rectangle is constrained to at least *max_shrink_ratio* of the
     full grid extent in each dimension, preventing over-cropping when
     the point cloud is uniformly dense.
+
+    When *max_shrink_ratio_row* / *max_shrink_ratio_col* are provided they
+    override *max_shrink_ratio* for the row (vertical) / column (horizontal)
+    axis respectively, allowing asymmetric crop control.
 
     Returns
     -------
     dict with keys ``r0, r1, c0, c1, coverage`` (all in grid-cell units).
     """
     R, C = confidence.shape
+
+    # Resolve per-edge thresholds
+    st_top = stop_threshold if stop_threshold_top is None else stop_threshold_top
+    st_bot = stop_threshold if stop_threshold_bottom is None else stop_threshold_bottom
+    st_lef = stop_threshold if stop_threshold_left is None else stop_threshold_left
+    st_rig = stop_threshold if stop_threshold_right is None else stop_threshold_right
+
+    # Resolve per-axis ratios (fall back to unified ratio)
+    ratio_row = max_shrink_ratio if max_shrink_ratio_row is None else max_shrink_ratio_row
+    ratio_col = max_shrink_ratio if max_shrink_ratio_col is None else max_shrink_ratio_col
 
     # ---- seed: weighted centre of mass ----
     total = confidence.sum()
@@ -299,9 +323,8 @@ def grow_rect_from_center(
     c1 = min(C - 1, c_ctr + 1)
 
     # ---- minimum allowed extent (prevent over-cropping) ----
-    min_h = max(3, int(R * max_shrink_ratio))
-    min_w = max(3, int(C * max_shrink_ratio))
-    # Allow the final rect to be at least this large
+    min_h = max(3, int(R * ratio_row))
+    min_w = max(3, int(C * ratio_col))
 
     # ---- grow outward ----
     def _row_mean(r):
@@ -314,19 +337,19 @@ def grow_rect_from_center(
     while changed:
         changed = False
         # Expand top
-        if r0 > 0 and _row_mean(r0 - 1) >= stop_threshold:
+        if r0 > 0 and _row_mean(r0 - 1) >= st_top:
             r0 -= 1; changed = True
         # Expand bottom
-        if r1 < R - 1 and _row_mean(r1 + 1) >= stop_threshold:
+        if r1 < R - 1 and _row_mean(r1 + 1) >= st_bot:
             r1 += 1; changed = True
         # Expand left
-        if c0 > 0 and _col_mean(c0 - 1) >= stop_threshold:
+        if c0 > 0 and _col_mean(c0 - 1) >= st_lef:
             c0 -= 1; changed = True
         # Expand right
-        if c1 < C - 1 and _col_mean(c1 + 1) >= stop_threshold:
+        if c1 < C - 1 and _col_mean(c1 + 1) >= st_rig:
             c1 += 1; changed = True
 
-    # ---- enforce minimum extent ----
+    # ---- enforce minimum extent (per-axis) ----
     while (r1 - r0 + 1) < min_h:
         if r0 > 0:
             r0 -= 1
@@ -346,7 +369,8 @@ def grow_rect_from_center(
     cov = float(confidence[r0:r1 + 1, c0:c1 + 1].mean())
     grid_mean = float(confidence.mean())
     print(f"  Seed @ ({r_ctr},{c_ctr}) -> rect [{r0},{r1}]x[{c0},{c1}] "
-          f"({w}x{h} cells)  mean_conf={cov:.3f}  (grid_mean={grid_mean:.3f})")
+          f"({w}x{h} cells)  mean_conf={cov:.3f}  (grid_mean={grid_mean:.3f})"
+          f"  ratio_row={ratio_row:.2f} ratio_col={ratio_col:.2f}")
     return {"r0": r0, "r1": r1, "c0": c0, "c1": c1, "coverage": cov}
 
 
@@ -384,25 +408,6 @@ def adaptive_margin(grid, rect, cell_size_m, gsd_m_per_px,
 # ======================================================================
 # Projwin
 # ======================================================================
-
-def rect_to_projwin(rect, grid_rows, grid_cols, img_h, img_w,
-                    geotransform, margin_cells):
-    re = np.linspace(0, img_h, grid_rows + 1)
-    ce = np.linspace(0, img_w, grid_cols + 1)
-
-    r0 = int(re[max(0, int(rect["r0"] - margin_cells))])
-    r1 = int(re[min(grid_rows, int(rect["r1"] + 1 + margin_cells))])
-    c0 = int(ce[max(0, int(rect["c0"] - margin_cells))])
-    c1 = int(ce[min(grid_cols, int(rect["c1"] + 1 + margin_cells))])
-
-    r0, r1 = max(0, r0), min(img_h - 1, r1)
-    c0, c1 = max(0, c0), min(img_w - 1, c1)
-
-    gt = geotransform
-    return (gt[0] + c0 * gt[1],         # ulx
-            gt[3] + r0 * gt[5],         # uly
-            gt[0] + (c1 + 1) * gt[1],   # lrx
-            gt[3] + (r1 + 1) * gt[5])   # lry
 
 
 # ======================================================================
@@ -444,12 +449,40 @@ def run_worker(
     cameras_path: Optional[str] = None,
     cell_size: float = 2.0,
     confidence_threshold: float = 0.02,
+    confidence_threshold_top: Optional[float] = None,
+    confidence_threshold_bottom: Optional[float] = None,
+    confidence_threshold_left: Optional[float] = None,
+    confidence_threshold_right: Optional[float] = None,
     max_shrink_ratio: float = 0.80,
+    max_shrink_ratio_row: Optional[float] = None,
+    max_shrink_ratio_col: Optional[float] = None,
     min_margin_px: int = 2,
     max_margin_m: float = 20.0,
+    crop_extra_top: float = 0.0,
+    crop_extra_bottom: float = 0.0,
+    crop_extra_left: float = 0.0,
+    crop_extra_right: float = 0.0,
+    crop_extra_top_px: int = 0,
+    crop_extra_bottom_px: int = 0,
+    crop_extra_left_px: int = 0,
+    crop_extra_right_px: int = 0,
     dry_run: bool = False,
 ) -> Optional[str]:
     """Main entry point for the worker process.
+
+    crop_extra_* : float
+        Additional hard crop in **metres** applied to each edge AFTER the
+        density-based rectangle and adaptive margin have been computed.
+        Positive values shrink the window inward from that edge;
+        negative values expand the window outward from that edge.
+        Set to 0.0 (default) for no extra crop on that edge.
+        NOTE: Requires correct CRS unit detection (metres vs degrees).
+
+    crop_extra_*_px : int
+        Additional hard crop in **pixels** applied directly to the pixel
+        rectangle.  CRS-agnostic — always works regardless of projection.
+        Positive = shrink inward (fewer pixels), negative = expand outward.
+        Applied BEFORE the metre-based crop_extra_*.
 
     Returns output path on success, or None.
     """
@@ -474,6 +507,23 @@ def run_worker(
     if len(pts) < 3:
         print("  ERROR: too few points after outlier filtering")
         return None
+
+    # ---- 1c. Coordinate-based CRS cross-check ----
+    # Distinguish local-metric coords (small values, e.g. < 50) from
+    # geographic degrees (large absolute values, e.g. lon ~111, lat ~30).
+    x_abs = float(np.max(np.abs(pts[:, 0])))
+    y_abs = float(np.max(np.abs(pts[:, 1])))
+    looks_geo = (x_abs > 50 and x_abs < 360) and (y_abs > 3 and y_abs < 90)
+
+    if looks_geo and not is_geo:
+        print(f"  Coords look geographic (|x|max={x_abs:.2f} |y|max={y_abs:.2f}),"
+              f" overriding is_geo=True")
+        is_geo = True
+    elif not looks_geo and is_geo:
+        print(f"  is_geo=True but coords look local-metric"
+              f" (|x|max={x_abs:.1f} |y|max={y_abs:.1f}),"
+              f" forcing is_geo=False")
+        is_geo = False
 
     # Determine if geographic and convert to metric
     ref_lat = float(np.mean(pts[:, 1]))
@@ -504,7 +554,13 @@ def run_worker(
     rect = grow_rect_from_center(
         confidence,
         stop_threshold=confidence_threshold,
+        stop_threshold_top=confidence_threshold_top,
+        stop_threshold_bottom=confidence_threshold_bottom,
+        stop_threshold_left=confidence_threshold_left,
+        stop_threshold_right=confidence_threshold_right,
         max_shrink_ratio=max_shrink_ratio,
+        max_shrink_ratio_row=max_shrink_ratio_row,
+        max_shrink_ratio_col=max_shrink_ratio_col,
     )
 
     # ---- 5. Margin + projwin ----
@@ -528,31 +584,83 @@ def run_worker(
     margin = adaptive_margin(confidence, rect, cell_size_m, gsd_m,
                              min_px=min_margin_px, max_m=max_margin_m)
 
-    # Convert metric grid rect -> projwin
-    if is_geo:
-        # Convert metric extent back to degrees using the original centre
-        x_edges = grid_info["x_edges"]
-        y_edges = grid_info["y_edges"]
-        re = np.linspace(0, h, grid_info["rows"] + 1)
-        ce = np.linspace(0, w, grid_info["cols"] + 1)
+    # Compute pixel rect from grid rect + margin (unified for geo & non-geo)
+    re = np.linspace(0, h, grid_info["rows"] + 1)
+    ce = np.linspace(0, w, grid_info["cols"] + 1)
 
-        r0 = int(re[max(0, int(rect["r0"] - margin))])
-        r1 = int(re[min(grid_info["rows"], int(rect["r1"] + 1 + margin))])
-        c0 = int(ce[max(0, int(rect["c0"] - margin))])
-        c1 = int(ce[min(grid_info["cols"], int(rect["c1"] + 1 + margin))])
+    r0 = int(re[max(0, int(rect["r0"] - margin))])
+    r1 = int(re[min(grid_info["rows"], int(rect["r1"] + 1 + margin))])
+    c0 = int(ce[max(0, int(rect["c0"] - margin))])
+    c1 = int(ce[min(grid_info["cols"], int(rect["c1"] + 1 + margin))])
 
-        r0, r1 = max(0, r0), min(h - 1, r1)
-        c0, c1 = max(0, c0), min(w - 1, c1)
+    r0, r1 = max(0, r0), min(h - 1, r1)
+    c0, c1 = max(0, c0), min(w - 1, c1)
 
-        projwin = (gt[0] + c0 * gt[1], gt[3] + r0 * gt[5],
-                   gt[0] + (c1 + 1) * gt[1], gt[3] + (r1 + 1) * gt[5])
-        print(f"  Using geographic centre for reverse transform")
-    else:
-        projwin = rect_to_projwin(rect, grid_info["rows"], grid_info["cols"],
-                                  h, w, gt, margin)
+    # ---- 5b. Pixel-based hard crop (CRS-agnostic, always works) ----
+    px_crop = {
+        "top": crop_extra_top_px, "bottom": crop_extra_bottom_px,
+        "left": crop_extra_left_px, "right": crop_extra_right_px,
+    }
+    if any(v != 0 for v in px_crop.values()):
+        r0_old, r1_old, c0_old, c1_old = r0, r1, c0, c1
+        r0 += px_crop["top"]       # + shrink from top (r0 increases)
+        r1 -= px_crop["bottom"]    # + shrink from bottom (r1 decreases)
+        c0 += px_crop["left"]      # + shrink from left (c0 increases)
+        c1 -= px_crop["right"]     # + shrink from right (c1 decreases)
+        # Clamp to image bounds
+        r0 = max(0, min(h - 1, r0))
+        r1 = max(0, min(h - 1, r1))
+        c0 = max(0, min(w - 1, c0))
+        c1 = max(0, min(w - 1, c1))
+        if r0 < r1 and c0 < c1:
+            print(f"  Pixel crop: rows[{r0_old},{r1_old}]->[{r0},{r1}] "
+                  f"cols[{c0_old},{c1_old}]->[{c0},{c1}] "
+                  f"(top={px_crop['top']:+d} bot={px_crop['bottom']:+d} "
+                  f"left={px_crop['left']:+d} right={px_crop['right']:+d} px)")
+        else:
+            print(f"  WARNING: pixel crop would flip window, skipped "
+                  f"(r0={r0} r1={r1} c0={c0} c1={c1})")
+            r0, r1, c0, c1 = r0_old, r1_old, c0_old, c1_old
+
+    # Convert pixel rect -> projwin
+    projwin = (gt[0] + c0 * gt[1], gt[3] + r0 * gt[5],
+               gt[0] + (c1 + 1) * gt[1], gt[3] + (r1 + 1) * gt[5])
 
     print(f"  ProjWin: {projwin[0]:.8f} {projwin[1]:.8f} "
           f"{projwin[2]:.8f} {projwin[3]:.8f}")
+
+    # ---- 5b. Hard crop offsets (metres -> CRS units) ----
+    extra = {
+        "top": crop_extra_top, "bottom": crop_extra_bottom,
+        "left": crop_extra_left, "right": crop_extra_right,
+    }
+    if any(v != 0 for v in extra.values()):
+        if is_geo:
+            # Convert metres to degrees at reference latitude
+            deg_per_m_x, deg_per_m_y = _metres_to_deg(1.0, 1.0, ref_lat)
+            top_m = crop_extra_top * abs(deg_per_m_y)
+            bot_m = crop_extra_bottom * abs(deg_per_m_y)
+            lef_m = crop_extra_left * abs(deg_per_m_x)
+            rig_m = crop_extra_right * abs(deg_per_m_x)
+        else:
+            top_m, bot_m, lef_m, rig_m = \
+                crop_extra_top, crop_extra_bottom, crop_extra_left, crop_extra_right
+
+        ulx, uly, lrx, lry = projwin
+        ulx += lef_m    # shrink from left
+        lrx -= rig_m    # shrink from right
+        uly -= top_m    # shrink from top
+        lry += bot_m    # shrink from bottom
+
+        # Clamp — don't let window flip inside-out
+        if ulx < lrx and lry < uly:
+            projwin = (ulx, uly, lrx, lry)
+            print(f"  After hard crop: {projwin[0]:.8f} {projwin[1]:.8f} "
+                  f"{projwin[2]:.8f} {projwin[3]:.8f} "
+                  f"(top={top_m:.2f} bot={bot_m:.2f} left={lef_m:.2f} right={rig_m:.2f})")
+        else:
+            print(f"  WARNING: hard crop would flip window, skipped "
+                  f"(ulx={ulx:.2f} lrx={lrx:.2f} lry={lry:.2f} uly={uly:.2f})")
 
     if dry_run:
         print(f"\n  [DRY RUN] elapsed {time.time()-t0:.1f}s -> {output_tiff}")
@@ -585,10 +693,38 @@ if __name__ == "__main__":
     ap.add_argument("--confidence-threshold", "--stop-threshold",
                     type=float, default=0.02,
                     help="Stop growing when new row/col mean < this (default: 0.02)")
+    ap.add_argument("--stop-threshold-top", type=float, default=None,
+                    help="Override stop-threshold for top edge (上)")
+    ap.add_argument("--stop-threshold-bottom", type=float, default=None,
+                    help="Override stop-threshold for bottom edge (下)")
+    ap.add_argument("--stop-threshold-left", type=float, default=None,
+                    help="Override stop-threshold for left edge (左)")
+    ap.add_argument("--stop-threshold-right", type=float, default=None,
+                    help="Override stop-threshold for right edge (右)")
     ap.add_argument("--max-shrink-ratio", type=float, default=0.80,
                     help="Minimum rect size as fraction of full extent (default: 0.80)")
+    ap.add_argument("--max-shrink-ratio-row", type=float, default=None,
+                    help="Override max-shrink-ratio for vertical/row axis")
+    ap.add_argument("--max-shrink-ratio-col", type=float, default=None,
+                    help="Override max-shrink-ratio for horizontal/col axis")
     ap.add_argument("--min-margin-px", type=int, default=2)
     ap.add_argument("--max-margin-m", type=float, default=20.0)
+    ap.add_argument("--crop-extra-top", type=float, default=0.0,
+                    help="Hard crop extra metres from top/上 (positive=shrink, negative=expand)")
+    ap.add_argument("--crop-extra-bottom", type=float, default=0.0,
+                    help="Hard crop extra metres from bottom/下")
+    ap.add_argument("--crop-extra-left", type=float, default=0.0,
+                    help="Hard crop extra metres from left/左")
+    ap.add_argument("--crop-extra-right", type=float, default=0.0,
+                    help="Hard crop extra metres from right/右")
+    ap.add_argument("--crop-extra-top-px", type=int, default=0,
+                    help="Hard crop extra pixels from top/上 (CRS-agnostic, positive=shrink)")
+    ap.add_argument("--crop-extra-bottom-px", type=int, default=0,
+                    help="Hard crop extra pixels from bottom/下")
+    ap.add_argument("--crop-extra-left-px", type=int, default=0,
+                    help="Hard crop extra pixels from left/左")
+    ap.add_argument("--crop-extra-right-px", type=int, default=0,
+                    help="Hard crop extra pixels from right/右")
     ap.add_argument("--is-geo", action="store_true",
                     help="Points are in geographic CRS (overrides file header)")
     ap.add_argument("--dry-run", action="store_true")
@@ -601,9 +737,23 @@ if __name__ == "__main__":
         cameras_path=args.cameras,
         cell_size=args.cell_size,
         confidence_threshold=args.confidence_threshold,
+        confidence_threshold_top=args.stop_threshold_top,
+        confidence_threshold_bottom=args.stop_threshold_bottom,
+        confidence_threshold_left=args.stop_threshold_left,
+        confidence_threshold_right=args.stop_threshold_right,
         max_shrink_ratio=args.max_shrink_ratio,
+        max_shrink_ratio_row=args.max_shrink_ratio_row,
+        max_shrink_ratio_col=args.max_shrink_ratio_col,
         min_margin_px=args.min_margin_px,
         max_margin_m=args.max_margin_m,
+        crop_extra_top=args.crop_extra_top,
+        crop_extra_bottom=args.crop_extra_bottom,
+        crop_extra_left=args.crop_extra_left,
+        crop_extra_right=args.crop_extra_right,
+        crop_extra_top_px=args.crop_extra_top_px,
+        crop_extra_bottom_px=args.crop_extra_bottom_px,
+        crop_extra_left_px=args.crop_extra_left_px,
+        crop_extra_right_px=args.crop_extra_right_px,
         dry_run=args.dry_run,
     )
     sys.exit(0 if result else 1)

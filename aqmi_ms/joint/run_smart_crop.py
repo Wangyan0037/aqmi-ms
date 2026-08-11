@@ -156,7 +156,12 @@ def _subsample(pts, max_n):
 
 
 def _get_chunk_crs_info(chunk):
-    """Return (epsg_code, is_geographic) from chunk CRS."""
+    """Return (epsg_code, is_geographic) from chunk CRS.
+
+    Tries to read Metashape CRS properties.  The final decision is deferred
+    to the worker, which can inspect actual coordinate magnitudes as a
+    cross-check (chunk CRS does not always match internal point coords).
+    """
     crs = getattr(chunk, "crs", None)
     if crs is None:
         crs = getattr(chunk, "camera_crs", None)
@@ -164,6 +169,7 @@ def _get_chunk_crs_info(chunk):
     epsg = None
     is_geo = False
     if crs is not None:
+        # --- Parse EPSG code from authority string ---
         try:
             auth = str(getattr(crs, "authority", ""))
             if "EPSG" in auth.upper():
@@ -174,14 +180,16 @@ def _get_chunk_crs_info(chunk):
                         break
         except Exception:
             pass
-        try:
-            is_geo = bool(getattr(crs, "geographic", False))
-        except Exception:
-            pass
 
-    if epsg is None:
-        # fallback: try to detect from coordinate magnitudes
-        pass
+        # --- Try Metashape CRS property ---
+        for attr in ("geographic", "is_geographic", "isGeographic"):
+            try:
+                val = getattr(crs, attr, None)
+                if val is not None:
+                    is_geo = bool(val)
+                    break
+            except Exception:
+                continue
 
     return epsg, is_geo
 
@@ -203,15 +211,27 @@ def run_smart_crop(
     input_tiff: str,
     output_tiff: str = None,
     cell_size: float = 2.0,
-    gsd: float = None,
     confidence_threshold: float = 0.02,
-    max_shrink_ratio: float = 0.80,
+    confidence_threshold_top: float = None,
+    confidence_threshold_bottom: float = None,
+    confidence_threshold_left: float = None,
+    confidence_threshold_right: float = None,
+    min_coverage: float = 0.85,
+    min_coverage_row: float = None,
+    min_coverage_col: float = None,
     min_margin_px: int = 2,
     max_margin_m: float = 20.0,
+    crop_extra_top: float = 0.0,
+    crop_extra_bottom: float = 0.0,
+    crop_extra_left: float = 0.0,
+    crop_extra_right: float = 0.0,
+    crop_extra_top_px: int = 0,
+    crop_extra_bottom_px: int = 0,
+    crop_extra_left_px: int = 0,
+    crop_extra_right_px: int = 0,
     use_dense: bool = True,
     max_points: int = 500_000,
     dry_run: bool = False,
-    keep_project: bool = False,
 ):
     """Extract points from Metashape, delegate to venv worker for analysis+GDAL."""
     project_path = _resolve_project(project_path)
@@ -292,10 +312,38 @@ def run_smart_crop(
             input_tiff,
             "--cell-size", str(cell_size),
             "--stop-threshold", str(confidence_threshold),
-            "--max-shrink-ratio", str(max_shrink_ratio),
+            "--max-shrink-ratio", str(min_coverage),
             "--min-margin-px", str(min_margin_px),
             "--max-margin-m", str(max_margin_m),
         ]
+        if min_coverage_row is not None:
+            cmd.extend(["--max-shrink-ratio-row", str(min_coverage_row)])
+        if min_coverage_col is not None:
+            cmd.extend(["--max-shrink-ratio-col", str(min_coverage_col)])
+        if confidence_threshold_top is not None:
+            cmd.extend(["--stop-threshold-top", str(confidence_threshold_top)])
+        if confidence_threshold_bottom is not None:
+            cmd.extend(["--stop-threshold-bottom", str(confidence_threshold_bottom)])
+        if confidence_threshold_left is not None:
+            cmd.extend(["--stop-threshold-left", str(confidence_threshold_left)])
+        if confidence_threshold_right is not None:
+            cmd.extend(["--stop-threshold-right", str(confidence_threshold_right)])
+        if crop_extra_top != 0:
+            cmd.extend(["--crop-extra-top", str(crop_extra_top)])
+        if crop_extra_bottom != 0:
+            cmd.extend(["--crop-extra-bottom", str(crop_extra_bottom)])
+        if crop_extra_left != 0:
+            cmd.extend(["--crop-extra-left", str(crop_extra_left)])
+        if crop_extra_right != 0:
+            cmd.extend(["--crop-extra-right", str(crop_extra_right)])
+        if crop_extra_top_px != 0:
+            cmd.extend(["--crop-extra-top-px", str(crop_extra_top_px)])
+        if crop_extra_bottom_px != 0:
+            cmd.extend(["--crop-extra-bottom-px", str(crop_extra_bottom_px)])
+        if crop_extra_left_px != 0:
+            cmd.extend(["--crop-extra-left-px", str(crop_extra_left_px)])
+        if crop_extra_right_px != 0:
+            cmd.extend(["--crop-extra-right-px", str(crop_extra_right_px)])
         if output_tiff:
             cmd.extend(["--output", output_tiff])
         if is_geo:
@@ -359,15 +407,43 @@ Examples:
     parser.add_argument("tiff", nargs="?", help="Input TIFF or folder")
     parser.add_argument("--output", "-o", help="Output cropped TIFF")
     parser.add_argument("--cell-size", type=float, default=2.0)
-    parser.add_argument("--gsd", type=float, default=None)
-    parser.add_argument("--confidence-threshold", type=float, default=0.15)
-    parser.add_argument("--min-coverage", type=float, default=0.85)
+    parser.add_argument("--confidence-threshold", "-c", type=float, default=0.15,
+                        help="Global stop threshold for centre-growing")
+    parser.add_argument("--confidence-threshold-top", type=float, default=None,
+                        help="Override stop threshold for top edge (上)")
+    parser.add_argument("--confidence-threshold-bottom", type=float, default=None,
+                        help="Override stop threshold for bottom edge (下)")
+    parser.add_argument("--confidence-threshold-left", type=float, default=None,
+                        help="Override stop threshold for left edge (左)")
+    parser.add_argument("--confidence-threshold-right", type=float, default=None,
+                        help="Override stop threshold for right edge (右)")
+    parser.add_argument("--min-coverage", type=float, default=0.85,
+                        help="Minimum rect coverage ratio (both axes)")
+    parser.add_argument("--min-coverage-row", type=float, default=None,
+                        help="Override min-coverage for vertical/row axis (上下)")
+    parser.add_argument("--min-coverage-col", type=float, default=None,
+                        help="Override min-coverage for horizontal/col axis (左右)")
     parser.add_argument("--min-margin-px", type=int, default=2)
     parser.add_argument("--max-margin-m", type=float, default=20.0)
+    parser.add_argument("--crop-extra-top", type=float, default=0.0,
+                        help="Hard crop extra metres from top/上 (positive=shrink, negative=expand)")
+    parser.add_argument("--crop-extra-bottom", type=float, default=0.0,
+                        help="Hard crop extra metres from bottom/下 (positive=shrink, negative=expand)")
+    parser.add_argument("--crop-extra-left", type=float, default=0.0,
+                        help="Hard crop extra metres from left/左 (positive=shrink, negative=expand)")
+    parser.add_argument("--crop-extra-right", type=float, default=0.0,
+                        help="Hard crop extra metres from right/右 (positive=shrink, negative=expand)")
+    parser.add_argument("--crop-extra-top-px", type=int, default=0,
+                        help="Hard crop extra pixels from top/上 (CRS-agnostic)")
+    parser.add_argument("--crop-extra-bottom-px", type=int, default=0,
+                        help="Hard crop extra pixels from bottom/下")
+    parser.add_argument("--crop-extra-left-px", type=int, default=0,
+                        help="Hard crop extra pixels from left/左")
+    parser.add_argument("--crop-extra-right-px", type=int, default=0,
+                        help="Hard crop extra pixels from right/右")
     parser.add_argument("--no-dense", action="store_false", dest="use_dense")
     parser.add_argument("--max-points", type=int, default=500_000)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--keep-project", action="store_true")
 
     args = parser.parse_args()
 
@@ -380,14 +456,26 @@ Examples:
         input_tiff=tiff_path,
         output_tiff=args.output,
         cell_size=args.cell_size,
-        gsd=args.gsd,
         confidence_threshold=args.confidence_threshold,
+        confidence_threshold_top=args.confidence_threshold_top,
+        confidence_threshold_bottom=args.confidence_threshold_bottom,
+        confidence_threshold_left=args.confidence_threshold_left,
+        confidence_threshold_right=args.confidence_threshold_right,
         min_coverage=args.min_coverage,
+        min_coverage_row=args.min_coverage_row,
+        min_coverage_col=args.min_coverage_col,
         min_margin_px=args.min_margin_px,
         max_margin_m=args.max_margin_m,
+        crop_extra_top=args.crop_extra_top,
+        crop_extra_bottom=args.crop_extra_bottom,
+        crop_extra_left=args.crop_extra_left,
+        crop_extra_right=args.crop_extra_right,
+        crop_extra_top_px=args.crop_extra_top_px,
+        crop_extra_bottom_px=args.crop_extra_bottom_px,
+        crop_extra_left_px=args.crop_extra_left_px,
+        crop_extra_right_px=args.crop_extra_right_px,
         use_dense=args.use_dense,
         max_points=args.max_points,
         dry_run=args.dry_run,
-        keep_project=args.keep_project,
     )
     sys.exit(0 if success else 1)

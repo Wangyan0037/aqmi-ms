@@ -1,57 +1,153 @@
-# AQMI-MS (Agricultural plot Quality Mosaicking Information - Multispectral)
+# AQMI-MS — 多光谱正射影像自动化处理
 
-多光谱正射影像自动化生产流程。
+多光谱无人机影像一站式处理：照片导入 → 反射率校准 → 拼接 → 正射影像 → **智能裁剪**。
+
+---
+
+## 环境要求
+
+| 依赖 | 版本 | 说明 |
+|------|------|------|
+| Windows | 10/11 | |
+| Python | ≥ 3.12 | |
+| Metashape Pro | 2.2+ | 需商业授权，[官网下载](https://www.agisoft.com/) |
+
+---
+
+## 安装
+
+### 1. 获取代码
+
+```bash
+git clone <repo-url> aqmi-ms_service
+cd aqmi-ms_service
+```
+
+### 2. 创建虚拟环境
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+```
+
+### 3. 安装依赖
+
+```powershell
+pip install uv
+uv sync
+```
+
+> GDAL wheel 已内置在 `lib/` 目录，`uv sync` 会自动安装，无需额外操作。
+
+### 4. 配置 `config.toml`
+
+```toml
+# 改成你的 Metashape 安装路径
+metashape_software_path = "C:/Program Files/Agisoft/Metashape Pro/metashape.exe"
+
+# 多光谱反射率归一化除数（DJI 16位传感器默认 32768）
+reflectance_normalization_divisor = 32768
+```
+
+---
+
+## 使用
+
+### 一键处理 + 裁剪（推荐）
+
+```powershell
+& "<Metashape安装路径>/metashape.exe" `
+  -r "aqmi_ms/joint/pipeline_with_crop.py" `
+  "<照片文件夹>" `
+  --export-path "<输出路径>.tif" `
+  -c 0.05 `
+  --min-coverage-row 0.85 --min-coverage-col 0.80 `
+  --crop-extra-top-px 600 --crop-extra-bottom-px -100 `
+  --crop-extra-left-px 500 --crop-extra-right-px 200
+```
+
+**运行实例：**
+
+```powershell
+& "F:/MetashapePro223-21752/metashape.exe" `
+  -r "F:\Metashape\aqmi-ms_service\aqmi_ms\joint/pipeline_with_crop.py" `
+  "F:\Project\Test20260709\DJI_202607091511_008_80" `
+  --export-path "F:/Metashape/aqmi-ms_service/output/test20260709_ms081101/test8020260713_ms.tif" `
+  -c 0.05 `
+  --min-coverage-row 0.85 --min-coverage-col 0.80 `
+  --crop-extra-top-px 600 --crop-extra-bottom-px -100 `
+  --crop-extra-left-px 500 --crop-extra-right-px 200
+```
+
+### 仅处理（不裁剪）
+
+```powershell
+& "<Metashape安装路径>/metashape.exe" -r "aqmi_ms/joint/pipeline_noninteract.py" `
+  "<照片文件夹>" `
+  --export-path "<输出路径>.tif"
+```
+
+### 仅裁剪已有正射影像
+
+```powershell
+& "<Metashape安装路径>/metashape.exe" -r "aqmi_ms/joint/run_smart_crop.py" `
+  "<工程文件夹>" `
+  "<正射影像>.tif" `
+  -c 0.05 `
+  --crop-extra-top-px 600 --crop-extra-bottom-px -100 `
+  --crop-extra-left-px 500 --crop-extra-right-px 200 `
+  -o "<裁剪输出>.tif"
+```
+
+---
+
+## 智能裁剪参数
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `-c` / `--confidence-threshold` | float | 密度停止阈值，越高裁越多（默认 0.02） |
+| `--min-coverage-row` | float | 行方向最小保留比例（默认 0.85） |
+| `--min-coverage-col` | float | 列方向最小保留比例（默认 0.85） |
+| `--crop-extra-top-px` | int | 上边像素偏移，正=裁更多，负=扩展 |
+| `--crop-extra-bottom-px` | int | 下边像素偏移 |
+| `--crop-extra-left-px` | int | 左边像素偏移 |
+| `--crop-extra-right-px` | int | 右边像素偏移 |
+
+---
 
 ## 项目结构
 
 ```
-aqmi_ms_service/
-├── aqmi_ms/                          # 主包
-│   ├── config.py                     # 配置管理
-│   ├── constant.py                   # 常量定义
-│   ├── log.py                        # 日志系统
-│   ├── settings.py                   # 全局设置
-│   ├── joint/                        # 拼接管线
-│   │   ├── pipeline_noninteract.py   # 主流程（11步多光谱处理）
-│   │   ├── run_pipeline_runner.py    # 子进程运行器
-│   │   ├── export_english_report.py  # 处理报告导出
-│   │   └── Metashape_Workflow/       # 各步骤模块
-│   │       ├── import_photos.py          # 1. 照片导入
-│   │       ├── calibrate_reflectance.py  # 2. 反射率校准 (NEW)
-│   │       ├── match_photos.py           # 3. 照片匹配
-│   │       ├── align_cameras.py          # 4. 相机对齐
-│   │       ├── optimize_cameras.py       # 5. 相机优化
-│   │       ├── build_depth_maps.py       # 6a. 深度图生成
-│   │       ├── build_dense_cloud.py      # 6b. 密集点云 (NEW)
-│   │       ├── build_dem.py              # 7. DEM生成
-│   │       ├── build_orthomosaic.py      # 8. 正射影像
-│   │       ├── export_orthomosaic.py     # 9. 导出正射影像
-│   │       ├── normalize_reflectance.py  # 10. 归一化反射率 (NEW)
-│   │       └── metashape_georeference.py # 坐标参考处理
-│   └── utils/                        # 工具函数
-│       ├── common.py                 # 文件操作
-│       └── gdal.py                   # GDAL操作（含多光谱归一化）
-├── config.toml                       # 配置文件
-├── pyproject.toml                    # Python项目定义
+aqmi-ms_service/
+├── aqmi_ms/
+│   ├── config.py                         # 配置管理
+│   ├── constant.py                       # 常量
+│   ├── log.py                            # 日志
+│   ├── joint/
+│   │   ├── pipeline_noninteract.py       # 主处理管线（11步）
+│   │   ├── pipeline_with_crop.py         # 管线 + 智能裁剪（推荐入口）
+│   │   ├── run_smart_crop.py             # 智能裁剪（Metashape侧）
+│   │   ├── run_smart_crop_worker.py      # 智能裁剪（GDAL/算法侧）
+│   │   ├── export_english_report.py      # 处理报告
+│   │   └── Metashape_Workflow/           # 各步骤模块
+│   │       ├── import_photos.py
+│   │       ├── calibrate_reflectance.py
+│   │       ├── match_photos.py
+│   │       ├── align_cameras.py
+│   │       ├── optimize_cameras.py
+│   │       ├── build_depth_maps.py
+│   │       ├── build_dense_cloud.py
+│   │       ├── build_dem.py
+│   │       ├── build_orthomosaic.py
+│   │       ├── export_orthomosaic.py
+│   │       ├── normalize_reflectance.py
+│   │       └── metashape_georeference.py
+│   └── utils/
+│       ├── common.py
+│       └── gdal.py
+├── lib/                                  # 离线依赖（GDAL wheel）
+│   └── gdal-3.11.1-cp312-cp312-win_amd64.whl
+├── config.toml                           # 用户配置
+├── pyproject.toml                        # Python 项目定义
 └── README.md
 ```
-
-## 处理流程
-
-1. **导入多光谱照片** - 递归搜索并导入多光谱影像
-2. **保存工程** - 保存为 .psx 文件
-3. **反射率校准** - 使用光照传感器/太阳传感器数据进行反射率校正
-4. **照片匹配** - 特征点检测与匹配
-5. **相机对齐** - 计算相机位姿和稀疏点云
-6. **相机优化** - 优化内外参数
-7. **建立密集点云** - 深度图 + 密集点云
-8. **建立DEM** - 数字高程模型
-9. **建立正射影像** - 多光谱正射镶嵌
-10. **导出结果** - GeoTIFF（无Alpha通道）
-11. **归一化反射率** - DN值 / 32768 → 0-1 反射率
-
-## 依赖
-
-- Python >= 3.12
-- Agisoft Metashape Professional (1.8+)
-- GDAL (复用 aqmi_service 的 GDAL 环境)

@@ -9,26 +9,15 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "dacite>=1.9.2",
-    "fastapi[standard]>=0.116.1",
-    "matplotlib>=3.10.6",
     "numpy>=1.19.0",
-    "opencv-python>=4.5.0",
-    "pandas>=2.3.2",
-    "pathlib2>=2.3.0",
-    "pillow>=8.0.0",
-    "pydantic-settings>=2.10.1",
-    "pymupdf>=1.26.4",
-    "scikit-image>=0.18.0",
     "scipy>=1.7.0",
-    "shapely>=2.0.0",
     "toml>=0.10.2",
     "gdal>=3.11.3; platform_system != 'Windows'",
     "gdal; platform_system == 'Windows'",
-    "markupsafe==2.1.5",
 ]
 
 [tool.uv.sources]
-gdal = { path = "../aqmi_service/lib/gdal-3.11.1-cp312-cp312-win_amd64.whl", marker = "platform_system == 'Windows'" }
+gdal = { path = "lib/gdal-3.11.1-cp312-cp312-win_amd64.whl", marker = "platform_system == 'Windows'" }
 
 [tool.uv]
 index-url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
