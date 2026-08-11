@@ -254,70 +254,99 @@ def largest_component(grid, threshold=0.15, min_area_ratio=0.01):
 
 
 # ======================================================================
-# Maximum-coverage rectangle
+# Center-growing rectangle (replaces binary mask + max-rect)
 # ======================================================================
 
-def _histogram_max_rect(heights):
-    n = len(heights)
-    stack = []
-    best = (0, 0, 0, 0)
-    for i in range(n + 1):
-        h = heights[i] if i < n else 0
-        while stack and heights[stack[-1]] > h:
-            ht = heights[stack.pop()]
-            left = stack[-1] if stack else -1
-            w = i - left - 1
-            a = w * ht
-            if a > best[0]:
-                best = (a, left + 1, i - 1, ht)
-        stack.append(i)
-    return best
+def grow_rect_from_center(
+    confidence: np.ndarray,
+    stop_threshold: float = 0.02,
+    max_shrink_ratio: float = 0.80,
+) -> Dict:
+    """Grow a rectangle outward from the density centre-of-mass.
 
+    Starts with a small seed at the weighted centre of *confidence*,
+    then expands each edge one cell at a time.  An expansion is
+    accepted when the **mean confidence of the new row/column** is
+    >= *stop_threshold*.
 
-def max_coverage_rect(valid_mask, min_coverage=0.85):
-    R, C = valid_mask.shape
-    heights = np.zeros(C, dtype=np.int32)
-    best_area = 0
-    best_rect = (0, 0, 0, 0)
+    The rectangle is constrained to at least *max_shrink_ratio* of the
+    full grid extent in each dimension, preventing over-cropping when
+    the point cloud is uniformly dense.
 
-    for r in range(R):
-        heights = np.where(valid_mask[r], heights + 1, 0)
-        area, c0, c1, ht = _histogram_max_rect(heights)
-        if area > best_area:
-            r0 = r - ht + 1
-            patch = valid_mask[r0:r + 1, c0:c1 + 1]
-            if float(patch.mean()) >= min_coverage:
-                best_area = area
-                best_rect = (r0, r, c0, c1)
+    Returns
+    -------
+    dict with keys ``r0, r1, c0, c1, coverage`` (all in grid-cell units).
+    """
+    R, C = confidence.shape
 
-    r0, r1, c0, c1 = best_rect
-    if best_area == 0:
-        r_any = np.any(valid_mask, axis=1)
-        c_any = np.any(valid_mask, axis=0)
-        r0 = int(np.where(r_any)[0][0]) if r_any.any() else 0
-        r1 = int(np.where(r_any)[0][-1]) if r_any.any() else R - 1
-        c0 = int(np.where(c_any)[0][0]) if c_any.any() else 0
-        c1 = int(np.where(c_any)[0][-1]) if c_any.any() else C - 1
+    # ---- seed: weighted centre of mass ----
+    total = confidence.sum()
+    if total < 1e-12:
+        # uniform fallback: centre of grid
+        r_ctr, c_ctr = R // 2, C // 2
     else:
-        # Greedy expand (NOT shift)
-        improved = True
-        while improved:
-            improved = False
-            for nr0, nr1, nc0, nc1 in [
-                (r0 - 1, r1, c0, c1),      # top
-                (r0, r1 + 1, c0, c1),      # bottom
-                (r0, r1, c0 - 1, c1),      # left
-                (r0, r1, c0, c1 + 1),      # right
-            ]:
-                if 0 <= nr0 <= nr1 < R and 0 <= nc0 <= nc1 < C:
-                    if float(valid_mask[nr0:nr1+1, nc0:nc1+1].mean()) >= min_coverage:
-                        r0, r1, c0, c1 = nr0, nr1, nc0, nc1
-                        improved = True
-                        break
+        rr = np.arange(R, dtype=np.float64).reshape(-1, 1)
+        cc = np.arange(C, dtype=np.float64).reshape(1, -1)
+        r_ctr = int(round(float((confidence * rr).sum()) / total))
+        c_ctr = int(round(float((confidence * cc).sum()) / total))
+        r_ctr = max(0, min(R - 1, r_ctr))
+        c_ctr = max(0, min(C - 1, c_ctr))
+
+    # ---- seed rectangle (3x3 or smaller at edges) ----
+    r0 = max(0, r_ctr - 1)
+    r1 = min(R - 1, r_ctr + 1)
+    c0 = max(0, c_ctr - 1)
+    c1 = min(C - 1, c_ctr + 1)
+
+    # ---- minimum allowed extent (prevent over-cropping) ----
+    min_h = max(3, int(R * max_shrink_ratio))
+    min_w = max(3, int(C * max_shrink_ratio))
+    # Allow the final rect to be at least this large
+
+    # ---- grow outward ----
+    def _row_mean(r):
+        return float(confidence[r, c0:c1 + 1].mean())
+
+    def _col_mean(c):
+        return float(confidence[r0:r1 + 1, c].mean())
+
+    changed = True
+    while changed:
+        changed = False
+        # Expand top
+        if r0 > 0 and _row_mean(r0 - 1) >= stop_threshold:
+            r0 -= 1; changed = True
+        # Expand bottom
+        if r1 < R - 1 and _row_mean(r1 + 1) >= stop_threshold:
+            r1 += 1; changed = True
+        # Expand left
+        if c0 > 0 and _col_mean(c0 - 1) >= stop_threshold:
+            c0 -= 1; changed = True
+        # Expand right
+        if c1 < C - 1 and _col_mean(c1 + 1) >= stop_threshold:
+            c1 += 1; changed = True
+
+    # ---- enforce minimum extent ----
+    while (r1 - r0 + 1) < min_h:
+        if r0 > 0:
+            r0 -= 1
+        if r1 < R - 1:
+            r1 += 1
+        if r0 == 0 and r1 == R - 1:
+            break
+    while (c1 - c0 + 1) < min_w:
+        if c0 > 0:
+            c0 -= 1
+        if c1 < C - 1:
+            c1 += 1
+        if c0 == 0 and c1 == C - 1:
+            break
 
     w, h = c1 - c0 + 1, r1 - r0 + 1
-    cov = float(valid_mask[r0:r1+1, c0:c1+1].mean())
-    print(f"  Rect: [{r0},{r1}]x[{c0},{c1}] ({w}x{h} cells) cov={cov:.1%}")
+    cov = float(confidence[r0:r1 + 1, c0:c1 + 1].mean())
+    grid_mean = float(confidence.mean())
+    print(f"  Seed @ ({r_ctr},{c_ctr}) -> rect [{r0},{r1}]x[{c0},{c1}] "
+          f"({w}x{h} cells)  mean_conf={cov:.3f}  (grid_mean={grid_mean:.3f})")
     return {"r0": r0, "r1": r1, "c0": c0, "c1": c1, "coverage": cov}
 
 
@@ -414,8 +443,8 @@ def run_worker(
     output_tiff: Optional[str] = None,
     cameras_path: Optional[str] = None,
     cell_size: float = 2.0,
-    confidence_threshold: float = 0.15,
-    min_coverage: float = 0.85,
+    confidence_threshold: float = 0.02,
+    max_shrink_ratio: float = 0.80,
     min_margin_px: int = 2,
     max_margin_m: float = 20.0,
     dry_run: bool = False,
@@ -466,14 +495,17 @@ def run_worker(
     density = build_pc_density(pts_m, grid_info["x_edges"],
                                grid_info["y_edges"])
 
-    # ---- 3. Fusion + connectivity ----
-    print("\n[3/6] Confidence map + connectivity ...")
+    # ---- 3. Confidence map ----
+    print("\n[3/6] Building confidence map ...")
     confidence = fuse(density, cam_coverage=None, nodata_mask=None)
-    valid_mask = largest_component(confidence, threshold=confidence_threshold)
 
-    # ---- 4. Max rectangle ----
-    print("\n[4/6] Maximum-coverage rectangle ...")
-    rect = max_coverage_rect(valid_mask, min_coverage=min_coverage)
+    # ---- 4. Grow rectangle from centre ----
+    print("\n[4/6] Growing rectangle from centre ...")
+    rect = grow_rect_from_center(
+        confidence,
+        stop_threshold=confidence_threshold,
+        max_shrink_ratio=max_shrink_ratio,
+    )
 
     # ---- 5. Margin + projwin ----
     print("\n[5/6] Adaptive margin + crop window ...")
@@ -550,8 +582,11 @@ if __name__ == "__main__":
     ap.add_argument("--output", "-o", help="Output cropped TIFF")
     ap.add_argument("--cameras", help="Camera positions file (optional)")
     ap.add_argument("--cell-size", type=float, default=2.0)
-    ap.add_argument("--confidence-threshold", type=float, default=0.15)
-    ap.add_argument("--min-coverage", type=float, default=0.85)
+    ap.add_argument("--confidence-threshold", "--stop-threshold",
+                    type=float, default=0.02,
+                    help="Stop growing when new row/col mean < this (default: 0.02)")
+    ap.add_argument("--max-shrink-ratio", type=float, default=0.80,
+                    help="Minimum rect size as fraction of full extent (default: 0.80)")
     ap.add_argument("--min-margin-px", type=int, default=2)
     ap.add_argument("--max-margin-m", type=float, default=20.0)
     ap.add_argument("--is-geo", action="store_true",
@@ -566,7 +601,7 @@ if __name__ == "__main__":
         cameras_path=args.cameras,
         cell_size=args.cell_size,
         confidence_threshold=args.confidence_threshold,
-        min_coverage=args.min_coverage,
+        max_shrink_ratio=args.max_shrink_ratio,
         min_margin_px=args.min_margin_px,
         max_margin_m=args.max_margin_m,
         dry_run=args.dry_run,
