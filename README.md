@@ -66,42 +66,10 @@ reflectance_normalization_divisor = 32768
   --crop-extra-left-px 500 --crop-extra-right-px 200
 ```
 
-**运行实例：**
-
-```powershell
-& "F:/MetashapePro223-21752/metashape.exe" `
-  -r "F:\Metashape\aqmi-ms_service\aqmi_ms\joint/pipeline_with_crop.py" `
-  "F:\Project\Test20260709\DJI_202607091511_008_80" `
-  --export-path "F:/Metashape/aqmi-ms_service/output/test20260709_ms081101/test8020260713_ms.tif" `
-  -c 0.05 `
-  --min-coverage-row 0.85 --min-coverage-col 0.80 `
-  --crop-extra-top-px 600 --crop-extra-bottom-px -100 `
-  --crop-extra-left-px 500 --crop-extra-right-px 200
-```
-
-### 仅处理（不裁剪）
-
-```powershell
-& "<Metashape安装路径>/metashape.exe" -r "aqmi_ms/joint/pipeline_noninteract.py" `
-  "<照片文件夹>" `
-  --export-path "<输出路径>.tif"
-```
-
-### 仅裁剪已有正射影像
-
-```powershell
-& "<Metashape安装路径>/metashape.exe" -r "aqmi_ms/joint/run_smart_crop.py" `
-  "<工程文件夹>" `
-  "<正射影像>.tif" `
-  -c 0.05 `
-  --crop-extra-top-px 600 --crop-extra-bottom-px -100 `
-  --crop-extra-left-px 500 --crop-extra-right-px 200 `
-  -o "<裁剪输出>.tif"
-```
 
 ---
 
-## 智能裁剪参数
+## 四边独立微调参数
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
