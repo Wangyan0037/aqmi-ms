@@ -1,0 +1,59 @@
+[project]
+name = "aqmi"
+version = "0.1.0"
+description = "Agricultural plot quality inspection, quality mosaicking, and information extraction service"
+authors = [
+    {name = "j.x", email = "jiangwei@imagintel.xyz"}
+]
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "dacite>=1.9.2",
+    "fastapi[standard]>=0.116.1",
+    "httpx>=0.27.0",
+    "matplotlib>=3.10.6",
+    "numpy>=1.19.0",
+    "opencv-python>=4.5.0",
+    "pandas>=2.3.2",
+    "pillow>=8.0.0",
+    "pydantic-settings>=2.10.1",
+    "pyexiv2>=2.15.4",
+    "pymupdf>=1.26.4",
+    "scikit-image>=0.18.0",
+    "scipy>=1.7.0",
+    "shapely>=2.0.0",
+    # 金字塔/预览: geotiff 读取在 qt/project/geo_utils.py 直接 import
+    "tifffile>=2024.0.0",
+    "rtree>=1.0.0",
+    "toml>=0.10.2",
+    "torch>=1.8.0; platform_system != 'Darwin'",
+    "torchvision>=0.17.0; platform_system != 'Darwin'",
+    "gdal>=3.11.3; platform_system != 'Windows'",
+    "gdal; platform_system == 'Windows'",
+    # pin: 升级曾破坏 jinja2/fitz 导入链, 保持 2.1.5 直到验证新版本
+    "markupsafe==2.1.5",
+    "boto3>=1.40.29",
+    "geopandas>=1.1.1",
+]
+
+[tool.uv.sources]
+gdal = { path = "lib/gdal-3.11.1-cp312-cp312-win_amd64.whl", marker = "platform_system == 'Windows'" }
+torch = { index = "pytorch", marker = "platform_system != 'Darwin'" }
+
+[tool.uv]
+index-url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
+index-strategy = "unsafe-best-match"
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu118"
+
+[dependency-groups]
+test = [
+    "pytest>=8.4.2",
+    "pytest-asyncio>=1.1.0",
+    "pytest-tornasync>=0.6.0.post2",
+]
+
+[tool.pytest.ini_options]
+addopts = "-s"

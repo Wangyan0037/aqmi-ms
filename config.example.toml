@@ -1,0 +1,28 @@
+# 复制本文件为 config.toml 后按本机修改; 敏感值不要提交版本库
+
+# metashape.exe 路径; 留空时回退环境变量 AQMI_METASHAPE_SOFTWARE_PATH / METASHAPE_SOFTWARE_PATH
+metashape_software_path = ""
+
+# 工作根目录; 输出/临时目录(output_path/tmp_path)缺省在其下派生
+# base_path = ""
+
+[standalone]
+enabled = true
+staleSeconds = 864000
+
+[callback]
+url = "http://127.0.0.1:8080/supervisor/callback"
+# secret_key = ""
+# signature = ""
+
+[model]
+# 旱田分割模型路径; 留空时回退环境变量 AQMI_MODEL_DRY_LAND_MODEL_PATH, 再回退仓库根 Model-dry_land.pt
+dry_land_model_path = ""
+
+[delivery]
+enabled = false
+endpoint = ""
+accessKey = ""
+secretKey = ""
+nativeBucket = ""
+callback = ""

@@ -1,0 +1,23 @@
+{
+  "oss": {
+    "ossCode": "minio",
+    "endpoint": "http://192.168.110.96:9000",
+    "accessKey": "admin",
+    "secretKey": "Qq392158",
+    "bucketName": "bladex"
+  },
+  "cases": [
+    {
+      "enabled": true,
+      "localQt": true,
+      "name": "local-duodao-001",
+      "taskId": "Local0VNvPDSVMfoKR4Dn",
+      "taskName": "本地测试01",
+      "orderId": "order-Local0VNvPDSVMfoKR4Dn",
+      "regionName": "掇刀团林铺镇",
+      "regionCode": "420804100",
+      "baseDir": "众包影像/Local0VNvPDSVMfoKR4Dn",
+      "localImageDir": "E:/MetashapeTesting/input/DJI_202606161448_040_新建面状航线12"
+    }
+  ]
+}

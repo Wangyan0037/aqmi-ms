@@ -1,0 +1,130 @@
+*.wav
+*.DS_Store
+*.log
+*.tmp
+*.safetensors
+*.egg-info
+cookies.json
+test_agent.py
+config.ini
+.voices/
+experimental/
+.logs/
+.env
+.vscode
+*/.env
+dsk/
+docs/
+
+### react ###
+.DS_*
+*.log
+logs
+logs/
+aqmi/joint/logs/
+**/*.backup.*
+**/*.back.*
+node_modules
+bower_components
+*.sublime*
+psd
+thumb
+sketch
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+cover/
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# IDEs
+.spyderproject
+.spyproject
+.ropeproject
+.idea/
+
+# PyPI configuration file
+.pypirc
+
+# Project outputs and local state
+output/**
+output/
+model/**
+tmp/**
+tmp/
+.zcode/
+*.local.toml
+config.local.toml
+*.pt
+*.pth
+*.onnx
+*.tif
+*.tiff
+
+# 本地大文件 / 交付产物
+匀光匀色交付包/
+tmp_extract_out/
+咸宁模板8-zz.tif
+standalone_cache/
+
+### 本地临时/大文件 ###
+*.ovr
+tests/repro_save_orphan.py
+
+# 本机实际配置(含机器路径), 模板见 config.example.toml
+config.toml
+# aqmi_ms 运行时自动生成的本机配置
+aqmi_ms/config.toml

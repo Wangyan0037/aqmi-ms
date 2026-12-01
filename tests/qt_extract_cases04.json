@@ -1,0 +1,23 @@
+{
+  "oss": {
+    "ossCode": "minio",
+    "endpoint": "http://192.168.110.96:9000",
+    "accessKey": "admin",
+    "secretKey": "Qq392158",
+    "bucketName": "bladex"
+  },
+  "cases": [
+    {
+      "enabled": true,
+      "localQt": true,
+      "name": "local-duodao-tlp4",
+      "taskId": "Local0VO5QViHLPOD6v6N",
+      "taskName": "本地测试tlp04",
+      "orderId": "order-Local0VO5QViHLPOD6v6N",
+      "regionName": "掇刀团林铺镇",
+      "regionCode": "420804100",
+      "baseDir": "众包影像/Local0VO5QViHLPOD6v6N",
+      "localImageDir": "E:/BaiduNetdiskDownload/荆门0617/m3e团林铺镇正射航拍/DJI_团林铺4"
+    }
+  ]
+}

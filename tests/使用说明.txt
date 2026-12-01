@@ -1,0 +1,125 @@
+QT/extract 串联测试脚本说明
+===========================
+
+脚本：
+  tests/run_qt_extract_flow.py
+
+配置示例：
+  tests/qt_extract_cases.json
+
+默认服务：
+  http://192.168.110.96:1089
+
+
+1. 准备
+------
+
+修改 tests/qt_extract_cases.json：
+  - oss：填写 MinIO/OSS 连接信息
+  - cases：填写待测试任务信息
+  - localImageDir：填写本机照片目录
+
+本地 QT 模式需要 config.toml 开启：
+  [standalone]
+  enabled = true
+
+
+2. 常用命令
+-----------
+
+本机照片直接跑 QT，再本地跑 extract：
+  uv run python tests/run_qt_extract_flow.py --case-file tests/qt_extract_cases.json --local-qt
+
+保留中间产物，方便检查：
+  uv run python tests/run_qt_extract_flow.py --case-file tests/qt_extract_cases.json --local-qt --keep-local-work
+
+跳过 delivery，只验证 QT 与 extract：
+  uv run python tests/run_qt_extract_flow.py --case-file tests/qt_extract_cases.json --local-qt --skip-delivery
+
+只打印请求参数，不执行：
+  uv run python tests/run_qt_extract_flow.py --case-file tests/qt_extract_cases.json --dry-run
+
+只跑指定 case：
+  uv run python tests/run_qt_extract_flow.py --case-file tests/qt_extract_cases.json --only local-duodao-001
+
+
+3. JSON 字段
+------------
+
+oss：
+  公共 OSS 配置。包含 ossCode、endpoint、accessKey、secretKey、bucketName。
+
+cases[].enabled：
+  是否启用该 case，false 会跳过。
+
+cases[].localQt：
+  true 表示读取本机 localImageDir，直接本地执行 QT；extract 默认也本地执行，不上传 extract 结果。
+
+cases[].name：
+  case 名称，可用于 --only。
+
+cases[].taskId：
+  任务 ID，用于接口请求、本地输出目录和 standalone_cache/<taskId>。
+
+cases[].taskName / orderId：
+  任务名称和订单 ID，按接口参数传递。
+
+cases[].regionName / regionCode：
+  区域名称和编码，会影响 joint 产物文件名。
+
+cases[].baseDir：
+  OSS 基础目录。远程接口模式下用于默认 imageDir 和输出路径。
+
+cases[].localImageDir：
+  本机照片目录。本地 QT 模式直接读取；远程模式会上传到 OSS。
+
+cases[].imageDir：
+  可选。远程 /qt 使用的 OSS 图片目录；不填时默认 <baseDir>/images。
+
+
+4. 常用参数
+-----------
+
+--case-file：
+  指定 JSON 用例文件。
+
+--base-url：
+  指定 AQMI 服务地址。
+
+--local-qt：
+  强制本地跑 QT。
+
+--remote-extract：
+  本地跑 QT 后，仍调用远程 /extract。
+
+--keep-local-work：
+  保留 QT、extract、standalone cache 中间产物。
+
+--skip-delivery：
+  本地 QT 模式下跳过 native TIFF delivery。
+
+--skip-qt / --skip-extract：
+  分别跳过 QT 或 extract。
+
+--continue-on-error：
+  多个 case 时失败后继续执行。
+
+--timeout：
+  HTTP 请求超时秒数，默认 21600。
+
+--dry-run：
+  只打印请求参数。
+
+
+5. 输出位置
+-----------
+
+本地工作目录：
+  tests/output/qt_extract_flow/<taskId>
+
+standalone 缓存：
+  standalone_cache/<taskId>
+
+需要查看产物时请加：
+  --keep-local-work
+
